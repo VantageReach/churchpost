@@ -15,6 +15,7 @@ import metaRouter, { publicMetaRouter } from "./integrations/meta.js";
 import googleRouter, { publicGoogleRouter } from "./integrations/google.js";
 import tiktokRouter, { publicTikTokRouter } from "./integrations/tiktok.js";
 import googleCalendarRouter, { publicGoogleCalendarRouter } from "./integrations/googleCalendar.js";
+import connectSsoRouter from "./connectSso.js";
 
 const router = Router();
 
@@ -26,6 +27,7 @@ router.use("/integrations/meta", publicMetaRouter);
 router.use("/integrations/google", publicGoogleRouter);
 router.use("/integrations/tiktok", publicTikTokRouter);
 router.use("/integrations/google-calendar", publicGoogleCalendarRouter);
+router.use("/sso", connectSsoRouter);
 
 // ── Protected routes (no org context required — for onboarding) ───────────────
 router.use(protect);

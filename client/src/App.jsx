@@ -18,6 +18,7 @@ import GraphicBuilder from "./pages/GraphicBuilder.jsx";
 import Settings from "./pages/Settings.jsx";
 import Privacy from "./pages/Privacy.jsx";
 import Terms from "./pages/Terms.jsx";
+import ConnectSso from "./pages/ConnectSso.jsx";
 import AdminDashboard from "./pages/admin/AdminDashboard.jsx";
 import AdminOrgDetail from "./pages/admin/AdminOrgDetail.jsx";
 
@@ -49,6 +50,7 @@ function AppShell() {
 
   return (
     <Routes>
+      <Route path="/sso" element={<ConnectSso />} />
       <Route
         path="/login"
         element={isSignedIn ? <Navigate to={needsOnboarding ? "/onboarding" : "/"} replace /> : <Login />}

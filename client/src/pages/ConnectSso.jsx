@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAuth, useSignIn } from "@clerk/clerk-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { ORG_ID_KEY } from "../hooks/useAuthInterceptor.js";
 
 const PATHS = new Set(["/", "/compose", "/calendar", "/posts", "/analytics", "/graphics"]);
@@ -8,7 +8,6 @@ const PATHS = new Set(["/", "/compose", "/calendar", "/posts", "/analytics", "/g
 // Landing page for the one-time link City Church Connect hands out, so staff skip ChurchPost's login.
 export default function ConnectSso() {
   const [params] = useSearchParams();
-  const navigate = useNavigate();
   const { isLoaded: authLoaded, isSignedIn } = useAuth();
   const { isLoaded, signIn, setActive } = useSignIn();
   const [failed, setFailed] = useState(false);
@@ -20,8 +19,10 @@ export default function ConnectSso() {
     const to = PATHS.has(params.get("to")) ? params.get("to") : "/";
     const org = params.get("org");
     if (org) localStorage.setItem(ORG_ID_KEY, org);
+    // A full load, not a client-side route change, so data cached for another org isn't reused.
+    const go = () => window.location.replace(to);
     if (isSignedIn) {
-      navigate(to, { replace: true });
+      go();
       return;
     }
     const ticket = params.get("ticket");
@@ -35,9 +36,9 @@ export default function ConnectSso() {
         if (res.status !== "complete") throw new Error(res.status);
         return setActive({ session: res.createdSessionId });
       })
-      .then(() => navigate(to, { replace: true }))
+      .then(go)
       .catch(() => setFailed(true));
-  }, [isLoaded, authLoaded, isSignedIn, signIn, setActive, params, navigate]);
+  }, [isLoaded, authLoaded, isSignedIn, signIn, setActive, params]);
 
   return (
     <div className="flex h-screen w-full items-center justify-center bg-[#FAFAF7] px-6">

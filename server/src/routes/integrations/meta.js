@@ -77,8 +77,12 @@ publicMetaRouter.get("/callback", async (req, res) => {
     const pages = pagesRes.data.data ?? [];
     if (pages.length === 0) return fail("no_pages_found");
 
-    // Use the first page (most orgs have one church page)
-    const page = pages[0];
+    // Reconnecting keeps the Page this church already uses; otherwise the first page (most orgs have one)
+    const existing = await prisma.platformAccount.findUnique({
+      where: { organizationId_platform: { organizationId: orgId, platform: "facebook" } },
+      select: { accountId: true },
+    });
+    const page = pages.find((p) => p.id === existing?.accountId) ?? pages[0];
 
     // Upsert Facebook page connection — store long-lived user token as refreshToken
     // so the publisher can get fresh page tokens without user re-auth

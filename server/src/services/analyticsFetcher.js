@@ -335,6 +335,7 @@ async function syncPlatform(account, posts, { withAccount = true } = {}) {
         : await instagramPost(result.externalId, token, problems);
       if (m) { await savePostMetrics(postId, platform, m); saved++; }
     }
+    if (platform === "facebook" && problems.refused.size) problems.diagnosis = await diagnoseFacebook(account, results);
   } else if (platform === "youtube") {
     const token = await youtubeToken(account);
     if (withAccount) await saveAccountMetrics(account.organizationId, platform, await youtubeAccount(account.accountId, token, problems));
@@ -344,6 +345,31 @@ async function syncPlatform(account, posts, { withAccount = true } = {}) {
     }
   }
   return { problems, saved, posts: results.length };
+}
+
+// When Meta refuses something, find out why: which permissions the connection really has,
+// and whether the posts belong to the Page ChurchPost is connected to
+async function diagnoseFacebook(account, results) {
+  const notes = [];
+  const otherPage = results.find(({ result }) => String(result.externalId).includes("_") && !String(result.externalId).startsWith(`${account.accountId}_`));
+  if (otherPage) {
+    notes.push(`ChurchPost is connected to the Page "${account.accountName}" (${account.accountId}), but some posts were published to Page ${String(otherPage.result.externalId).split("_")[0]}.`);
+  }
+  try {
+    const userToken = account.refreshToken ? decrypt(account.refreshToken) : null;
+    if (userToken) {
+      const d = await graph("me/permissions", {}, userToken);
+      const status = Object.fromEntries((d?.data ?? []).map((x) => [x.permission, x.status]));
+      const missing = ["pages_read_engagement", "pages_read_user_content", "read_insights"].filter((p) => status[p] !== "granted");
+      notes.push(missing.length
+        ? `The Facebook connection is missing: ${missing.map((p) => `${p} (${status[p] ?? "not asked for"})`).join(", ")}.`
+        : "The Facebook connection has pages_read_engagement, pages_read_user_content and read_insights.");
+    }
+  } catch (err) {
+    notes.push(`Couldn't check the connection's permissions: ${metaError(err).message}`);
+  }
+  console.warn(`[analytics] facebook diagnosis for org ${account.organizationId}:`, notes);
+  return notes.join(" ");
 }
 
 function reconnectMessage(platform) {
@@ -405,7 +431,8 @@ export async function syncOrgAnalytics(organizationId) {
           ? "YouTube's 28-day views need permission. Reconnect YouTube in Settings → Integrations and allow access to analytics."
           : `Some ${PLATFORM_LABEL[platform]} stats need permission. Reconnect Facebook & Instagram in Settings → Integrations and allow access to insights.`
             + (problems.refused.size ? ` Refused: ${[...problems.refused].join(", ")}.` : "")
-            + (problems.permissionDetail ? ` (Meta said: ${problems.permissionDetail})` : "");
+            + (problems.permissionDetail ? ` (Meta said: ${problems.permissionDetail})` : "")
+            + (problems.diagnosis ? ` Check: ${problems.diagnosis}` : "");
         console.warn(`[analytics] ${platform} permission problem for org ${organizationId}:`, [...problems.refused], problems.permissionDetail);
       } else if (problems.other.length) {
         status = "partial";

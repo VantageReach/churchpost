@@ -5,7 +5,7 @@ import { requireOrgRole } from "../middleware/auth.js";
 import prisma from "../lib/prisma.js";
 import { getUpcomingEntries } from "../lib/nationalCalendar.js";
 import { redisConnection } from "../lib/redis.js";
-import { buildGraphicPrompt, overlayLogo, GRAPHIC_STYLES } from "../lib/graphicDesign.js";
+import { buildGraphicPrompt, buildRefinePrompt, overlayLogo, GRAPHIC_STYLES } from "../lib/graphicDesign.js";
 
 const router = Router();
 
@@ -371,10 +371,99 @@ router.post("/generate-image", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req
   }
 });
 
-// POST /api/ai/generate-graphic — full designed graphic via OpenAI image generation
+// ── AI graphics (OpenAI) ─────────────────────────────────────────────────────
 // Prompt = shared design rules + the church's brand + its Design instructions (lib/graphicDesign.js).
-// Tries the newest gpt-image model first and falls back down the chain.
-router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res, next) => {
+// Both routes return the finished graphic (with the real logo placed) and the version
+// without the logo, which is what a later refine edits so the model never redraws the logo.
+
+const IMAGE_MODELS = ["gpt-image-2", "gpt-image-1", "gpt-image-1-mini"];
+
+class ImageError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+// Try the newest model first and fall back down the chain. With an input image this
+// edits it (/images/edits); without one it makes a new image (/images/generations).
+async function openaiImage(prompt, inputImage) {
+  const auth = { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` };
+
+  for (const model of IMAGE_MODELS) {
+    // input_fidelity keeps an edited image close to the original; not every model takes it
+    const attempts = inputImage ? [{ input_fidelity: "high" }, {}] : [{}];
+    for (const extra of attempts) {
+      try {
+        let data;
+        if (inputImage) {
+          const form = new FormData();
+          form.append("model", model);
+          form.append("prompt", prompt);
+          form.append("size", "1024x1024");
+          form.append("quality", "medium");
+          for (const [k, v] of Object.entries(extra)) form.append(k, v);
+          form.append("image", new Blob([inputImage.buffer], { type: inputImage.mime }), `graphic.${inputImage.ext}`);
+          ({ data } = await axios.post("https://api.openai.com/v1/images/edits", form, { headers: auth, timeout: 120000 }));
+        } else {
+          ({ data } = await axios.post(
+            "https://api.openai.com/v1/images/generations",
+            { model, prompt, n: 1, size: "1024x1024", quality: "medium" },
+            { headers: { ...auth, "Content-Type": "application/json" }, timeout: 90000 }
+          ));
+        }
+        const b64 = data?.data?.[0]?.b64_json;
+        if (b64) {
+          console.log(`[AI Graphic] ${inputImage ? "Edited" : "Generated"} with ${model}`);
+          return Buffer.from(b64, "base64");
+        }
+        console.warn(`[AI Graphic] ${model} returned no image data — trying next model`);
+        break;
+      } catch (err) {
+        const status = err?.response?.status;
+        const msg = err?.response?.data?.error?.message || err.message;
+        console.warn(`[AI Graphic] ${model} failed — status: ${status}, msg: ${msg}`);
+        if (status === 401) throw new ImageError(503, "Invalid OpenAI API key. Check the OPENAI_API_KEY value in Railway.");
+        if (status === 403) throw new ImageError(503, "Your OpenAI account doesn't have image generation access. Visit platform.openai.com to check your billing / usage tier.");
+        // A rejected option (e.g. input_fidelity) gets one retry without it; anything else moves to the next model
+        if (status === 400 && Object.keys(extra).length) continue;
+        if (status === 400 && /safety|moderation/i.test(msg)) throw new ImageError(400, "The image service declined that request. Try wording it differently.");
+        break;
+      }
+    }
+  }
+  throw new ImageError(503,
+    "Graphic generation timed out or no image model was available on your OpenAI account. " +
+    "Check that the OpenAI API key in Railway has image generation access (platform.openai.com/account/limits).");
+}
+
+async function finishGraphic(res, base, settings, hasLogo) {
+  let image = base;
+  if (hasLogo) {
+    try {
+      image = await overlayLogo(base, settings);
+    } catch (logoErr) {
+      // A missing or unreadable logo shouldn't cost them the graphic
+      console.warn("[AI Graphic] Logo overlay failed:", logoErr.message);
+    }
+  }
+  res.json({
+    url: `data:image/png;base64,${image.toString("base64")}`,
+    baseUrl: `data:image/png;base64,${base.toString("base64")}`,
+  });
+}
+
+async function graphicContext(req) {
+  const settings = await prisma.orgSettings.findUnique({ where: { organizationId: req.org.id } });
+  const hasLogo = !!(settings?.logoFullUrl || settings?.logoIconUrl || settings?.logoDarkUrl);
+  return { settings, hasLogo };
+}
+
+function sendImageError(res, err, label) {
+  if (err instanceof ImageError) return res.status(err.status).json({ error: err.message });
+  console.error(`[AI Graphic] Unexpected ${label} error:`, err.message);
+  return res.status(500).json({ error: `Graphic ${label} failed: ${err.message}` });
+}
+
+// POST /api/ai/generate-graphic — a new designed graphic
+router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res) => {
   try {
     const { prompt, style } = req.body;
     if (!prompt?.trim()) return res.status(400).json({ error: "prompt is required" });
@@ -383,75 +472,40 @@ router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (r
       return res.status(503).json({ error: "OPENAI_API_KEY is not configured on the server." });
     }
 
-    const settings = await prisma.orgSettings.findUnique({ where: { organizationId: req.org.id } });
-    const hasLogo = !!(settings?.logoFullUrl || settings?.logoIconUrl || settings?.logoDarkUrl);
+    const { settings, hasLogo } = await graphicContext(req);
     const enhancedPrompt = buildGraphicPrompt({ orgName: req.org.name, settings, prompt, style, withLogo: hasLogo });
+    const base = await openaiImage(enhancedPrompt);
+    await finishGraphic(res, base, settings, hasLogo);
+  } catch (err) {
+    sendImageError(res, err, "generation");
+  }
+});
 
-    const openaiHeaders = {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-      "Content-Type": "application/json",
+// POST /api/ai/refine-graphic — adjust a graphic made above instead of starting over.
+// Body: image (the baseUrl data URL it returned), instruction (what to change).
+router.post("/refine-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res) => {
+  try {
+    const { image, instruction } = req.body;
+    if (!instruction?.trim()) return res.status(400).json({ error: "Say what you'd like changed." });
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image || "");
+    if (!match) return res.status(400).json({ error: "image must be a PNG, JPEG or WebP data URL" });
+    if (!process.env.OPENAI_API_KEY) {
+      return res.status(503).json({ error: "OPENAI_API_KEY is not configured on the server." });
+    }
+
+    const [, type, b64] = match;
+    const inputImage = {
+      buffer: Buffer.from(b64, "base64"),
+      mime: `image/${type}`,
+      ext: type === "jpeg" ? "jpg" : type,
     };
 
-    // Try newest models first, fall back down the chain
-    let b64 = null;
-    let usedModel = null;
-
-    for (const model of ["gpt-image-2", "gpt-image-1", "gpt-image-1-mini"]) {
-      try {
-        const body = { model, prompt: enhancedPrompt, n: 1, size: "1024x1024", quality: "medium" };
-
-        const { data } = await axios.post(
-          "https://api.openai.com/v1/images/generations",
-          body,
-          { headers: openaiHeaders, timeout: 90000 }
-        );
-
-        b64 = data?.data?.[0]?.b64_json;
-        if (b64) { usedModel = model; break; }
-        console.warn(`[AI Graphic] ${model} returned no image data — trying next model`);
-      } catch (modelErr) {
-        const status = modelErr?.response?.status;
-        const code = modelErr?.response?.data?.error?.code;
-        const msg = modelErr?.response?.data?.error?.message || modelErr.message;
-        const isTimeout = modelErr.code === "ECONNABORTED" || modelErr.message?.includes("timeout");
-        console.warn(`[AI Graphic] ${model} failed — status: ${status}, code: ${code}, msg: ${msg}, timeout: ${isTimeout}`);
-
-        // Auth/billing errors won't improve with a different model — bail early
-        if (status === 401 || status === 403) {
-          return res.status(503).json({
-            error: status === 401
-              ? "Invalid OpenAI API key. Check the OPENAI_API_KEY value in Railway."
-              : "Your OpenAI account doesn't have image generation access. Visit platform.openai.com to check your billing / usage tier.",
-          });
-        }
-        // Continue to next model on timeout or model-not-found
-      }
-    }
-
-    if (!b64) {
-      return res.status(503).json({
-        error: "Graphic generation timed out or no image model was available on your OpenAI account. " +
-          "Visit app.churchpost.social then go to Settings → Integrations to verify your OpenAI API key has image generation access (platform.openai.com/account/limits).",
-      });
-    }
-
-    console.log(`[AI Graphic] Generated with ${usedModel}`);
-
-    let image = Buffer.from(b64, "base64");
-    if (hasLogo) {
-      try {
-        image = await overlayLogo(image, settings);
-      } catch (logoErr) {
-        // A missing or unreadable logo shouldn't cost them the graphic
-        console.warn("[AI Graphic] Logo overlay failed:", logoErr.message);
-      }
-    }
-    res.json({ url: `data:image/png;base64,${image.toString("base64")}` });
+    const { settings, hasLogo } = await graphicContext(req);
+    const refinePrompt = buildRefinePrompt({ orgName: req.org.name, settings, instruction, withLogo: hasLogo });
+    const base = await openaiImage(refinePrompt, inputImage);
+    await finishGraphic(res, base, settings, hasLogo);
   } catch (err) {
-    const openaiErr = err?.response?.data?.error;
-    const detail = openaiErr?.message || err.message;
-    console.error("[AI Graphic] Unexpected error:", JSON.stringify(openaiErr ?? err.message));
-    return res.status(500).json({ error: `Graphic generation failed: ${detail}` });
+    sendImageError(res, err, "refine");
   }
 });
 

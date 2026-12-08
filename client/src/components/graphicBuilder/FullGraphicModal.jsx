@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Sparkles, Loader2, X, Download, PenSquare, RefreshCw, Wand2 } from "lucide-react";
+import { Sparkles, Loader2, X, Download, PenSquare, RefreshCw, Wand2, ChevronLeft, ChevronRight } from "lucide-react";
 import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
 
@@ -9,6 +9,14 @@ const EXAMPLES = [
   "Easter Sunday services at 9am and 11am",
   "Youth night — Wednesday 7pm",
   "Week of prayer and fasting, Jan 5–11",
+];
+
+const REFINE_EXAMPLES = [
+  "Make the headline bigger",
+  "Less text",
+  "Use a photo background",
+  "Darker background",
+  "Move the text to the top",
 ];
 
 // Keys must match GRAPHIC_STYLES in server/src/lib/graphicDesign.js
@@ -25,7 +33,14 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
   const [style, setStyle] = useState("modern");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState(null);
-  const [resultUrl, setResultUrl] = useState(null);
+  // Every version made in this session, so a refine that misses can be undone.
+  // url has the logo placed; baseUrl is the same graphic without it, which is what gets refined.
+  const [versions, setVersions] = useState([]);
+  const [current, setCurrent] = useState(0);
+  const [instruction, setInstruction] = useState("");
+  const [refining, setRefining] = useState(false);
+  const version = versions[current];
+  const resultUrl = version?.url ?? null;
 
   async function generate() {
     if (!prompt.trim() || generating) return;
@@ -36,11 +51,33 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
       const { data } = await api.post("/ai/generate-graphic", { prompt, style }, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      setResultUrl(data.url);
+      setVersions([{ url: data.url, baseUrl: data.baseUrl ?? data.url }]);
+      setCurrent(0);
     } catch (err) {
       setError(err?.response?.data?.error || "Generation failed. Try rephrasing your prompt.");
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function refine() {
+    if (!instruction.trim() || !version || refining) return;
+    setRefining(true);
+    setError(null);
+    try {
+      const token = await getToken();
+      const { data } = await api.post("/ai/refine-graphic", { image: version.baseUrl, instruction }, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      // Refining an earlier version drops the ones after it, like undo then a new edit
+      const next = [...versions.slice(0, current + 1), { url: data.url, baseUrl: data.baseUrl ?? data.url }];
+      setVersions(next);
+      setCurrent(next.length - 1);
+      setInstruction("");
+    } catch (err) {
+      setError(err?.response?.data?.error || "Couldn't make that change. Try wording it differently.");
+    } finally {
+      setRefining(false);
     }
   }
 
@@ -64,13 +101,14 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
   }
 
   function tryAgain() {
-    setResultUrl(null);
+    setVersions([]);
+    setCurrent(0);
+    setInstruction("");
     setError(null);
   }
 
   function handleClose() {
-    setResultUrl(null);
-    setError(null);
+    tryAgain();
     setPrompt("");
     onClose();
   }
@@ -176,14 +214,86 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
             </>
           ) : (
             <>
-              <img
-                src={resultUrl}
-                alt="AI generated graphic"
-                className="w-full rounded-xl border border-gray-100 shadow-sm"
-              />
+              <div className="relative">
+                <img
+                  src={resultUrl}
+                  alt="AI generated graphic"
+                  className={"w-full rounded-xl border border-gray-100 shadow-sm transition-opacity " + (refining ? "opacity-40" : "")}
+                />
+                {refining && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
+                    <Loader2 className="h-6 w-6 animate-spin text-violet-600" />
+                    <span className="text-[12px] font-medium text-gray-700">Making your change… 15–40 seconds</span>
+                  </div>
+                )}
+              </div>
+
+              {versions.length > 1 && (
+                <div className="mt-2 flex items-center justify-center gap-2 text-[11px] text-gray-500">
+                  <button
+                    onClick={() => setCurrent((i) => Math.max(0, i - 1))}
+                    disabled={current === 0 || refining}
+                    className="p-1 rounded-md hover:bg-gray-100 disabled:opacity-30"
+                    title="Previous version"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  Version {current + 1} of {versions.length}
+                  <button
+                    onClick={() => setCurrent((i) => Math.min(versions.length - 1, i + 1))}
+                    disabled={current === versions.length - 1 || refining}
+                    className="p-1 rounded-md hover:bg-gray-100 disabled:opacity-30"
+                    title="Next version"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Refine: tweak this graphic instead of starting over */}
+              <div className="mt-4">
+                <label className="text-[12px] font-medium text-gray-700">Refine this graphic</label>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    value={instruction}
+                    onChange={(e) => setInstruction(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") refine(); }}
+                    disabled={refining}
+                    placeholder='What should change? e.g. "Make the date bigger"'
+                    className="flex-1 min-w-0 text-[13px] rounded-xl border border-gray-200 px-3.5 py-2.5 outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100 transition-all placeholder-gray-400 disabled:bg-gray-50"
+                  />
+                  <button
+                    onClick={refine}
+                    disabled={!instruction.trim() || refining}
+                    className="flex items-center gap-1.5 px-4 rounded-xl text-[12px] font-semibold text-white bg-violet-600 hover:bg-violet-700 disabled:opacity-50 transition-colors"
+                  >
+                    {refining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+                    Refine
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {REFINE_EXAMPLES.map((ex) => (
+                    <button
+                      key={ex}
+                      onClick={() => setInstruction(ex)}
+                      disabled={refining}
+                      className="px-2.5 py-1 rounded-full text-[11px] bg-gray-100 text-gray-600 hover:bg-violet-100 hover:text-violet-700 transition-colors"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+                {error && (
+                  <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-100">
+                    <p className="text-[12px] text-red-600">{error}</p>
+                  </div>
+                )}
+              </div>
               <div className="mt-4 space-y-2">
                 <button
                   onClick={handleUse}
+                  disabled={refining}
                   className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
                   style={{ background: "var(--brand-primary)" }}
                 >
@@ -193,10 +303,11 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
                 <div className="flex gap-2">
                   <button
                     onClick={tryAgain}
+                    disabled={refining}
                     className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12px] font-medium text-gray-600 border border-gray-200 hover:bg-gray-50 transition-colors"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    Try again
+                    Start over
                   </button>
                   <button
                     onClick={handleDownload}

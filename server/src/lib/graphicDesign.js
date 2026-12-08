@@ -129,3 +129,21 @@ export async function overlayLogo(imageBuffer, settings) {
     .png()
     .toBuffer();
 }
+
+// Edit an existing graphic: change only what was asked and keep the rest of the design.
+export function buildRefinePrompt({ orgName, settings, instruction, withLogo }) {
+  const name = orgName?.trim();
+  const parts = [
+    "Edit this social media graphic. Make ONLY the change requested below and keep everything else as it is: the same layout, colors, photo, typefaces and wording, unless the change asks otherwise.",
+    `CHANGE REQUESTED: ${instruction.trim()}`,
+  ];
+  if (name) parts.push(`The church is "${name}". If the church name appears, spell it exactly "${name}". Never show any other church's name.`);
+  parts.push(VISUAL_RULES, TYPE_RULES);
+  if (settings?.designInstructions?.trim()) {
+    parts.push(`THIS CHURCH'S OWN DESIGN INSTRUCTIONS:\n${settings.designInstructions.trim()}`);
+  }
+  parts.push(withLogo
+    ? "Keep the bottom-right corner (about a fifth of the width) plain and empty — the church's real logo is placed there afterwards. Do not draw any logo yourself."
+    : "Do not draw any logo, emblem or watermark.");
+  return parts.join("\n\n");
+}

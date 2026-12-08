@@ -9,7 +9,7 @@ const FB_VERSION = "v21.0";
 const FB_BASE = `https://graph.facebook.com/${FB_VERSION}`;
 const FB_AUTH_URL = `https://www.facebook.com/${FB_VERSION}/dialog/oauth`;
 // read_insights and instagram_manage_insights let Analytics read views, reach and saves
-const SCOPES = "pages_show_list,pages_manage_posts,pages_read_engagement,read_insights,instagram_basic,instagram_content_publish,instagram_manage_insights,public_profile";
+const SCOPES = "pages_show_list,pages_manage_posts,pages_read_engagement,pages_read_user_content,read_insights,instagram_basic,instagram_content_publish,instagram_manage_insights,public_profile";
 
 // Encode orgId + expiry into the state token so it survives server restarts
 function storeState(orgId) {

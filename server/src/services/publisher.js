@@ -743,9 +743,9 @@ export async function publishPost(postId) {
 
   console.log(`[Publisher] Post ${postId} → ${postStatus} (${successCount} ok, ${failCount} failed)`);
 
-  // Kick off analytics fetch 1 hour after publish so stats have time to populate
+  // Check its stats 1 hour, 1 day and 7 days after publishing (job IDs dedupe with the publish worker)
   if (successCount > 0) {
-    enqueuePostMetricsSync(postId, 60 * 60 * 1000).catch(() => {});
+    enqueuePostMetricsSync(postId).catch(() => {});
   }
 
   return { postStatus, platformResults };

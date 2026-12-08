@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   BarChart2,
   TrendingUp,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   ExternalLink,
   AlertCircle,
+  PlugZap,
 } from "lucide-react";
 import {
   AreaChart,
@@ -34,7 +36,8 @@ import {
 import { cn } from "../lib/utils.js";
 
 const DAY_OPTIONS = [7, 30, 90];
-const PLATFORM_FILTERS = ["all", "facebook", "instagram", "youtube", "tiktok"];
+const PLATFORM_FILTERS = ["all", "facebook", "instagram", "youtube"];
+const PLATFORM_NAMES = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube", tiktok: "TikTok" };
 
 const PLATFORM_COLORS = {
   facebook: "#1877f2",
@@ -92,7 +95,7 @@ function PostMetricRow({ post }) {
       })
     : null;
 
-  const hasMetrics = allMetrics.some((m) => m?.impressions != null || m?.likes != null);
+  const hasMetrics = allMetrics.some((m) => m?.impressions != null || m?.likes != null || m?.comments != null);
 
   return (
     <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-50 hover:bg-gray-50/50 transition-colors group">
@@ -131,7 +134,7 @@ function PostMetricRow({ post }) {
         <div className="hidden sm:flex items-center gap-5 text-right flex-shrink-0">
           <div>
             <p className="text-[13px] font-bold text-gray-800">{fmt(totalImpressions)}</p>
-            <p className="text-[10px] text-gray-400">Impressions</p>
+            <p className="text-[10px] text-gray-400">Views</p>
           </div>
           <div>
             <p className="text-[13px] font-bold text-gray-800">{fmt(totalLikes)}</p>
@@ -163,22 +166,94 @@ function EmptyAnalytics() {
       </div>
       <h2 className="text-[15px] font-semibold text-gray-700 mb-1">No analytics data yet</h2>
       <p className="text-[13px] text-gray-400 max-w-xs">
-        Metrics are collected automatically after posts are published. Try syncing manually or check back after your next post goes live.
+        Stats are checked 1 hour, 1 day and 7 days after each post goes out, and every day after that. Click Sync now to check right away.
       </p>
     </div>
   );
 }
 
-function NoDataMessage({ platform }) {
+function NoDataMessage({ platform, hint = "Stats appear about an hour after a post goes out." }) {
   return (
     <div className="flex flex-col items-center justify-center py-10 text-center">
       <AlertCircle className="h-5 w-5 text-gray-300 mb-2" />
       <p className="text-[13px] text-gray-400">
-        No data for {platform === "all" ? "any platform" : platform} in this window.
+        No data for {platform === "all" ? "any platform" : PLATFORM_NAMES[platform] ?? platform} in this window.
       </p>
-      <p className="text-[11px] text-gray-300 mt-1">
-        Metrics appear 1–24h after publishing.
-      </p>
+      <p className="text-[11px] text-gray-300 mt-1 max-w-xs">{hint}</p>
+    </div>
+  );
+}
+
+// Problems that need someone to act (reconnect, grant access) — shown at the top, not buried
+function SyncAlerts({ statuses }) {
+  const alerts = Object.entries(statuses).filter(([, s]) => ["reconnect", "error", "partial"].includes(s.status) && s.errorMessage);
+  if (!alerts.length) return null;
+  return (
+    <div className="space-y-2">
+      {alerts.map(([plat, s]) => {
+        const serious = s.status !== "partial";
+        return (
+          <div key={plat} className={cn("flex items-start gap-3 rounded-2xl border px-4 py-3",
+            serious ? "bg-red-50 border-red-100" : "bg-amber-50 border-amber-100")}>
+            {serious ? <PlugZap className="h-4 w-4 text-red-500 mt-0.5 flex-shrink-0" /> : <AlertCircle className="h-4 w-4 text-amber-500 mt-0.5 flex-shrink-0" />}
+            <div className="flex-1 min-w-0">
+              <p className={cn("text-[13px] font-semibold", serious ? "text-red-700" : "text-amber-800")}>
+                {PLATFORM_NAMES[plat] ?? plat}: {s.status === "reconnect" ? "reconnect needed" : s.status === "partial" ? "some stats missing" : "sync problem"}
+              </p>
+              <p className={cn("text-[12px] mt-0.5", serious ? "text-red-600" : "text-amber-700")}>{s.errorMessage}</p>
+            </div>
+            {(s.status === "reconnect" || /reconnect/i.test(s.errorMessage)) && (
+              <Link to="/settings/platforms" className="flex-shrink-0 self-center px-3 py-1.5 rounded-lg text-[12px] font-semibold text-white bg-gray-900 hover:bg-gray-700">
+                Reconnect
+              </Link>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AccountCards({ overview, loading }) {
+  const accounts = Object.entries(overview?.accountMetrics ?? {});
+  if (loading || !accounts.length) return null;
+  return (
+    <div>
+      <h3 className="text-[13px] font-semibold text-gray-700 mb-1">Whole accounts</h3>
+      <p className="text-[11px] text-gray-400 mb-3">Everything on each account, including posts made outside ChurchPost. Views and reach cover the last 28 days.</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {accounts.map(([plat, m]) => {
+          const change = overview.followerChange?.[plat];
+          return (
+            <div key={plat} className="rounded-2xl bg-white border border-gray-100 shadow-sm p-4">
+              <div className="flex items-center gap-2 mb-3">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: PLATFORM_COLORS[plat] }} />
+                <span className="text-[13px] font-semibold text-gray-800">{PLATFORM_NAMES[plat] ?? plat}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <p className="text-[18px] font-bold text-gray-900 leading-none">{fmt(m.followers)}</p>
+                  <p className="text-[10px] text-gray-400 mt-1">{plat === "youtube" ? "Subscribers" : "Followers"}</p>
+                  {change && change.change !== 0 && (
+                    <p className={cn("text-[10px] font-semibold mt-0.5", change.change > 0 ? "text-emerald-600" : "text-red-500")}>
+                      {change.change > 0 ? "+" : ""}{change.change.toLocaleString()} since {new Date(change.since).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-[18px] font-bold text-gray-900 leading-none">{fmt(m.impressionsLast30)}</p>
+                  <p className="text-[10px] text-gray-400 mt-1">Views · 28 days</p>
+                </div>
+                <div>
+                  <p className="text-[18px] font-bold text-gray-900 leading-none">{fmt(m.reachLast30)}</p>
+                  <p className="text-[10px] text-gray-400 mt-1">Reach · 28 days</p>
+                </div>
+              </div>
+              <p className="text-[10px] text-gray-300 mt-3">Updated {new Date(m.fetchedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -245,7 +320,7 @@ export default function Analytics() {
           className="flex items-center gap-2 px-3 lg:px-4 py-2 rounded-xl text-[13px] font-medium text-gray-600 border border-gray-200 bg-white hover:bg-gray-50 transition-all disabled:opacity-50"
         >
           <RefreshCw className={cn("h-3.5 w-3.5", (syncMutation.isPending || isSyncing) && "animate-spin")} />
-          <span className="hidden sm:inline">{isSyncing ? "Syncing…" : "Sync Now"}</span>
+          <span className="hidden sm:inline">{isSyncing ? "Syncing…" : "Sync now"}</span>
         </button>
       </div>
 
@@ -284,7 +359,7 @@ export default function Analytics() {
                 )}
                 style={platform === p ? { background: PLATFORM_COLORS[p] ?? "var(--brand-primary)" } : {}}
               >
-                {p === "all" ? "All" : p}
+                {p === "all" ? "All" : PLATFORM_NAMES[p]}
               </button>
             ))}
           </div>
@@ -295,14 +370,24 @@ export default function Analytics() {
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-6xl mx-auto px-4 lg:px-8 py-5 lg:py-7 space-y-6">
 
+          <SyncAlerts statuses={syncStatuses} />
+
+          <AccountCards overview={overview} loading={overviewLoading} />
+
           {/* Overview stat tiles */}
+          <div>
+            <h3 className="text-[13px] font-semibold text-gray-700 mb-1">Your ChurchPost posts</h3>
+            <p className="text-[11px] text-gray-400 mb-3">
+              {overviewLoading ? "\u00a0" : `${overview?.totalPosts ?? 0} post${overview?.totalPosts === 1 ? "" : "s"} published in the last ${days} days${overview?.totalPosts ? ` · ${overview.postsWithStats} with stats so far` : ""}. Each post counts once, at its latest numbers.`}
+            </p>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <StatTile label="Impressions" value={overview?.totalImpressions} icon={Eye} color="#6366f1" loading={overviewLoading} />
+            <StatTile label="Views" value={overview?.totalImpressions} icon={Eye} color="#6366f1" loading={overviewLoading} />
             <StatTile label="Reach" value={overview?.totalReach} icon={TrendingUp} color="#10b981" loading={overviewLoading} />
             <StatTile label="Likes" value={overview?.totalLikes} icon={Heart} color="#e1306c" loading={overviewLoading} />
             <StatTile label="Comments" value={overview?.totalComments} icon={MessageCircle} color="#f59e0b" loading={overviewLoading} />
             <StatTile label="Shares" value={overview?.totalShares} icon={Share2} color="#3b82f6" loading={overviewLoading} />
-            <StatTile label="Video Views" value={overview?.totalVideoViews} icon={Play} color="#ff0000" loading={overviewLoading} />
+            <StatTile label="Saves" value={overview?.totalSaves} icon={Bookmark} color="#8b5cf6" loading={overviewLoading} />
+          </div>
           </div>
 
           {/* Follower totals + avg engagement */}
@@ -379,7 +464,7 @@ export default function Analytics() {
                   </AreaChart>
                 </ResponsiveContainer>
               ) : (
-                <NoDataMessage platform={platform} />
+                <NoDataMessage platform={platform} hint="Follower history builds up as ChurchPost checks your accounts each day." />
               )}
             </div>
 
@@ -416,7 +501,7 @@ export default function Analytics() {
           <div className="rounded-2xl bg-white border border-gray-100 shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-gray-50">
               <h3 className="text-[13px] font-semibold text-gray-700">Post Performance</h3>
-              <p className="text-[11px] text-gray-400 mt-0.5">Most recent snapshot per post</p>
+              <p className="text-[11px] text-gray-400 mt-0.5">Latest numbers for each post, added up across its platforms</p>
             </div>
             {postsLoading ? (
               <div className="flex items-center justify-center py-16">
@@ -442,22 +527,20 @@ export default function Analytics() {
                         background:
                           s.status === "success"
                             ? "#10b981"
-                            : s.status === "syncing"
+                            : s.status === "syncing" || s.status === "partial"
                             ? "#f59e0b"
-                            : s.status === "error"
+                            : s.status === "error" || s.status === "reconnect"
                             ? "#ef4444"
                             : "#d1d5db",
                       }}
                     />
-                    <span className="text-[12px] capitalize text-gray-700">{plat}</span>
-                    {s.lastSyncedAt && (
-                      <span className="text-[10px] text-gray-400">
-                        {new Date(s.lastSyncedAt).toLocaleTimeString("en-US", {
-                          hour: "numeric",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                    )}
+                    <span className="text-[12px] text-gray-700">{PLATFORM_NAMES[plat] ?? plat}</span>
+                    <span className="text-[10px] text-gray-400">
+                      {s.status === "syncing" ? "syncing…"
+                        : s.status === "unsupported" ? "not available yet"
+                        : s.lastSyncedAt ? new Date(s.lastSyncedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                        : s.status === "reconnect" ? "reconnect needed" : "not synced"}
+                    </span>
                   </div>
                 ))}
               </div>

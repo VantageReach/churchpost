@@ -4,10 +4,24 @@ import api from "../lib/api.js";
 const KEY = ["analytics"];
 
 export function useAnalyticsOverview(days = 30) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: [...KEY, "overview", days],
-    queryFn: () => api.get(`/analytics/overview?days=${days}`).then((r) => r.data),
+    queryFn: async () => {
+      const data = (await api.get(`/analytics/overview?days=${days}`)).data;
+      // When a sync finishes, refresh the post list and charts too
+      const syncing = Object.values(data.syncStatuses ?? {}).some((s) => s.status === "syncing");
+      const prev = qc.getQueryData([...KEY, "overview", days]);
+      const wasSyncing = Object.values(prev?.syncStatuses ?? {}).some((s) => s.status === "syncing");
+      if (wasSyncing && !syncing) {
+        qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "analytics" && q.queryKey[1] !== "overview" });
+      }
+      return data;
+    },
     staleTime: 1000 * 60 * 5,
+    // While a sync runs in the background, check its progress every few seconds
+    refetchInterval: (query) =>
+      Object.values(query.state.data?.syncStatuses ?? {}).some((s) => s.status === "syncing") ? 3000 : false,
   });
 }
 
@@ -45,8 +59,6 @@ export function useTriggerAnalyticsSync() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api.post("/analytics/sync"),
-    onSuccess: () => {
-      setTimeout(() => qc.invalidateQueries({ queryKey: KEY }), 3000);
-    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: [...KEY, "overview"] }),
   });
 }

@@ -67,8 +67,8 @@ export function startPublishWorker() {
     try {
       const post = await prisma.post.findUnique({ where: { id: postId }, select: { status: true } });
       if (post?.status === "PUBLISHED" || post?.status === "PARTIAL") {
-        // Fetch metrics 1 hour after publish (platforms need time to process)
-        await enqueuePostMetricsSync(postId, 60 * 60 * 1000);
+        // Check its stats 1 hour, 1 day and 7 days after publishing
+        await enqueuePostMetricsSync(postId);
       }
     } catch (err) {
       console.warn(`[Publish Worker] Failed to enqueue analytics for ${postId}:`, err.message);

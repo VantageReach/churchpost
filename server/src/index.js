@@ -9,7 +9,7 @@ dotenv.config({ path: resolve(__dirname, "../../.env") });
 import app from "./app.js";
 import { startPcSyncWorker, scheduleExistingOrgs } from "./workers/pcSyncWorker.js";
 import { startPublishWorker, startPublishScheduler } from "./workers/publishWorker.js";
-import { startAnalyticsWorker } from "./workers/analyticsWorker.js";
+import { startAnalyticsWorker, startAnalyticsScheduler } from "./workers/analyticsWorker.js";
 import { startMediaCleanupWorker } from "./workers/mediaCleanupWorker.js";
 
 const PORT = process.env.PORT || 3001;
@@ -28,6 +28,7 @@ app.listen(PORT, async () => {
 
   // Start analytics worker
   startAnalyticsWorker();
+  startAnalyticsScheduler();
 
   // Start media cleanup worker (deletes R2 files 30 days after publish)
   startMediaCleanupWorker();

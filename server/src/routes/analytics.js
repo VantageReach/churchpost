@@ -1,74 +1,81 @@
 import { Router } from "express";
 import prisma from "../lib/prisma.js";
-import { syncOrgAnalytics } from "../services/analyticsFetcher.js";
+import { enqueueOrgAnalyticsSync } from "../workers/analyticsWorker.js";
 
 const router = Router();
 
-// GET /api/analytics/overview
-// Summary stats: total published, total reach/impressions/engagement across all posts
-router.get("/overview", async (req, res) => {
-  const organizationId = req.org.id;
-  const { days = "30" } = req.query;
-  const since = new Date();
-  since.setDate(since.getDate() - parseInt(days, 10));
-
-  const [postMetrics, accountMetrics, syncStatuses] = await Promise.all([
-    prisma.postMetrics.findMany({
-      where: {
-        post: { organizationId },
-        snapshotDate: { gte: since },
-      },
-    }),
-    prisma.accountMetrics.findMany({
-      where: {
-        organizationId,
-        snapshotDate: { gte: since },
-      },
-      orderBy: { snapshotDate: "desc" },
-    }),
-    prisma.analyticsSync.findMany({ where: { organizationId } }),
-  ]);
-
-  const sum = (arr, key) => arr.reduce((s, r) => s + (r[key] || 0), 0);
-
-  // Latest account snapshot per platform
-  const latestAccount = {};
-  for (const m of accountMetrics) {
-    if (!latestAccount[m.platform]) latestAccount[m.platform] = m;
+// A sync stuck on "syncing" this long died with the server (e.g. a deploy) — say so instead of spinning
+const STALLED_MS = 20 * 60 * 1000;
+function syncStatusView(s) {
+  if (s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() > STALLED_MS) {
+    return { ...s, status: "error", errorMessage: "The last sync didn't finish. Click Sync now to try again." };
   }
+  return s;
+}
 
-  const totalFollowers = Object.values(latestAccount).reduce(
-    (s, m) => s + (m.followers || 0),
-    0
-  );
+// Latest snapshot per platform from a list ordered newest first
+function latestByPlatform(rows) {
+  const out = {};
+  for (const r of rows) if (!out[r.platform]) out[r.platform] = r;
+  return out;
+}
 
-  const overview = {
-    totalPosts: await prisma.post.count({
-      where: { organizationId, status: "PUBLISHED", publishedAt: { gte: since } },
-    }),
-    totalImpressions: sum(postMetrics, "impressions"),
-    totalReach: sum(postMetrics, "reach"),
-    totalLikes: sum(postMetrics, "likes"),
-    totalComments: sum(postMetrics, "comments"),
-    totalShares: sum(postMetrics, "shares"),
-    totalVideoViews: sum(postMetrics, "videoViews"),
-    totalFollowers,
-    avgEngagementRate:
-      postMetrics.length > 0
-        ? parseFloat(
-            (
-              postMetrics
-                .filter((m) => m.engagementRate != null)
-                .reduce((s, m) => s + m.engagementRate, 0) /
-              Math.max(postMetrics.filter((m) => m.engagementRate != null).length, 1)
-            ).toFixed(2)
-          )
-        : null,
-    accountMetrics: latestAccount,
-    syncStatuses: Object.fromEntries(syncStatuses.map((s) => [s.platform, s])),
-  };
+// GET /api/analytics/overview
+// Totals for posts published in the window (each post counted once, at its latest numbers),
+// plus whole-account numbers (followers, 28-day views and reach) for every connected platform.
+router.get("/overview", async (req, res, next) => {
+  try {
+    const organizationId = req.org.id;
+    const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30));
+    const since = new Date(Date.now() - days * 86400000);
 
-  res.json(overview);
+    const [posts, accountRows, syncRows] = await Promise.all([
+      prisma.post.findMany({
+        where: { organizationId, status: { in: ["PUBLISHED", "PARTIAL"] }, publishedAt: { gte: since } },
+        select: { id: true, postMetrics: { orderBy: { snapshotDate: "desc" } } },
+      }),
+      prisma.accountMetrics.findMany({ where: { organizationId }, orderBy: { snapshotDate: "desc" } }),
+      prisma.analyticsSync.findMany({ where: { organizationId } }),
+    ]);
+
+    const latest = posts.flatMap((p) => Object.values(latestByPlatform(p.postMetrics)));
+    const sum = (key) => latest.reduce((s, m) => s + (m[key] || 0), 0);
+    const rates = latest.map((m) => m.engagementRate).filter((r) => r != null);
+
+    // Accounts: latest reading, and the change in followers since the start of the window
+    const accountMetrics = latestByPlatform(accountRows);
+    const followerChange = {};
+    for (const [platform, now] of Object.entries(accountMetrics)) {
+      const older = accountRows.filter((r) => r.platform === platform && r.followers != null && r.snapshotDate <= since)[0]
+        ?? [...accountRows].reverse().find((r) => r.platform === platform && r.followers != null);
+      followerChange[platform] = older && now.followers != null && older.id !== now.id
+        ? { change: now.followers - older.followers, since: older.snapshotDate }
+        : null;
+    }
+    const accounts = Object.values(accountMetrics);
+
+    res.json({
+      days,
+      totalPosts: posts.length,
+      postsWithStats: posts.filter((p) => p.postMetrics.length).length,
+      totalImpressions: sum("impressions"), // "views" — Meta replaced impressions with views
+      totalReach: sum("reach"),
+      totalLikes: sum("likes"),
+      totalComments: sum("comments"),
+      totalShares: sum("shares"),
+      totalSaves: sum("saves"),
+      totalVideoViews: sum("videoViews"),
+      avgEngagementRate: rates.length ? Math.round((rates.reduce((a, b) => a + b, 0) / rates.length) * 100) / 100 : null,
+      totalFollowers: accounts.reduce((s, m) => s + (m.followers || 0), 0),
+      accountViews28: accounts.reduce((s, m) => s + (m.impressionsLast30 || 0), 0),
+      accountReach28: accounts.reduce((s, m) => s + (m.reachLast30 || 0), 0),
+      accountMetrics,
+      followerChange,
+      syncStatuses: Object.fromEntries(syncRows.map((s) => [s.platform, syncStatusView(s)])),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /api/analytics/posts
@@ -82,12 +89,12 @@ router.get("/posts", async (req, res) => {
   const posts = await prisma.post.findMany({
     where: {
       organizationId,
-      status: "PUBLISHED",
+      status: { in: ["PUBLISHED", "PARTIAL"] },
       publishedAt: { gte: since },
       ...(platform && platform !== "all" ? { platforms: { has: platform } } : {}),
     },
     include: {
-      postMetrics: { orderBy: { snapshotDate: "desc" }, take: 4 },
+      postMetrics: { orderBy: { snapshotDate: "desc" }, take: 20 },
       platformResults: true,
       mediaAssets: { take: 1 },
     },
@@ -167,20 +174,14 @@ router.get("/account", async (req, res) => {
 });
 
 // POST /api/analytics/sync
-// Trigger a full analytics refresh for this org (runs directly, not via queue)
-router.post("/sync", async (req, res) => {
-  const organizationId = req.org.id;
-
-  if (req.org.isDemo) {
-    return res.status(403).json({ error: "Analytics sync is disabled in demo mode." });
-  }
-
+// Start a full refresh in the background; the page polls /overview for each platform's status
+router.post("/sync", async (req, res, next) => {
+  if (req.org.isDemo) return res.status(403).json({ error: "Analytics sync is disabled in demo mode." });
   try {
-    const summary = await syncOrgAnalytics(organizationId);
-    res.json({ synced: true, summary });
+    await enqueueOrgAnalyticsSync(req.org.id);
+    res.status(202).json({ queued: true });
   } catch (err) {
-    console.error("[analytics/sync] failed for org", organizationId, err);
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 

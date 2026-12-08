@@ -14,7 +14,23 @@ import { cn } from "../../lib/utils.js";
 import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
 
-const EXPORT_MULT = 2;
+// Fonts the text controls offer; the church's own brand font is added on top
+function loadGoogleFont(family) {
+  if (!family) return Promise.resolve();
+  const id = `gfont-${family.replace(/\s+/g, "-")}`;
+  if (!document.getElementById(id)) {
+    const link = document.createElement("link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family)}:wght@400;500;600;700&display=swap`;
+    document.head.appendChild(link);
+  }
+  // Canvas text draws with whatever font is ready, so wait for it (but never hang)
+  return Promise.race([
+    Promise.all([document.fonts.load(`400 24px "${family}"`), document.fonts.load(`700 24px "${family}"`)]),
+    new Promise((r) => setTimeout(r, 2500)),
+  ]).catch(() => {});
+}
 
 // Curated church-relevant Iconify icons (prefix:name pairs)
 const CURATED_ICONS = [
@@ -174,6 +190,7 @@ function BackgroundControls({ bgType, setBgType, bgSolid, setBgSolid, bgGradient
   const [unsplashQuery, setUnsplashQuery] = useState("");
   const [unsplashPhotos, setUnsplashPhotos] = useState(null);
   const [unsplashSearching, setUnsplashSearching] = useState(false);
+  const [unsplashError, setUnsplashError] = useState(null);
 
   function handleAiGenerate() {
     if (!aiPrompt.trim()) return;
@@ -185,14 +202,18 @@ function BackgroundControls({ bgType, setBgType, bgSolid, setBgSolid, bgGradient
   async function searchUnsplash(q) {
     if (!q?.trim()) return;
     setUnsplashSearching(true);
+    setUnsplashError(null);
     try {
       const token = await getToken();
       const { data } = await api.get(`/media/unsplash/search?q=${encodeURIComponent(q.trim())}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       setUnsplashPhotos(data.photos ?? []);
-    } catch {
-      setUnsplashPhotos([]);
+    } catch (err) {
+      setUnsplashPhotos(null);
+      setUnsplashError(err?.response?.status === 503
+        ? "Photo search isn't set up yet (needs an Unsplash key on the server)."
+        : "Photo search failed. Try again.");
     } finally {
       setUnsplashSearching(false);
     }
@@ -212,8 +233,8 @@ function BackgroundControls({ bgType, setBgType, bgSolid, setBgSolid, bgGradient
     <div className="space-y-4">
       <div>
         <SectionHead label="Background type" />
-        <div className="grid grid-cols-2 gap-1.5">
-          {["solid", "gradient", "photo", "pattern"].map((t) => (
+        <div className="grid grid-cols-3 gap-1.5">
+          {["solid", "gradient", "photo"].map((t) => (
             <button
               key={t}
               onClick={() => { setBgType(t); onApplyBg(t); }}
@@ -343,6 +364,7 @@ function BackgroundControls({ bgType, setBgType, bgSolid, setBgSolid, bgGradient
                 {unsplashSearching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
               </button>
             </div>
+            {unsplashError && <p className="mt-2 text-[11px] text-red-500">{unsplashError}</p>}
             {unsplashPhotos !== null && (
               <>
                 <div className="mt-2 grid grid-cols-3 gap-1 max-h-44 overflow-y-auto">
@@ -370,18 +392,6 @@ function BackgroundControls({ bgType, setBgType, bgSolid, setBgSolid, bgGradient
         </div>
       )}
 
-      {bgType === "pattern" && (
-        <div>
-          <SectionHead label="Pattern" />
-          <div className="grid grid-cols-3 gap-2">
-            {["dots", "lines", "crosses"].map((p) => (
-              <button key={p} onClick={() => onApplyBg("pattern", { pattern: p })} className="h-14 rounded-xl border border-gray-200 flex items-center justify-center text-[11px] text-gray-500 hover:border-gray-300 transition-colors capitalize bg-white">
-                {p}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -483,19 +493,12 @@ function AssetsPanel({ iconColor, setIconColor, onAddIcon, onAddImageFile }) {
         <p className="text-[10px] text-gray-300 mt-2 text-center">200k+ icons via Iconify · no API key needed</p>
       </div>
 
-      {/* Photo note */}
-      <div className="rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2.5">
-        <p className="text-[11px] font-semibold text-indigo-700 mb-1">Free stock photos</p>
-        <p className="text-[10px] text-indigo-500 leading-relaxed">
-          Use "Upload photo" in the Background tab to add a photo background. For searchable stock photos, Unsplash and Pexels offer free APIs — ask to add photo search in a future update.
-        </p>
-      </div>
     </div>
   );
 }
 
 // ── Text controls ──────────────────────────────────────────────────────────
-function TextControls({ obj, canvas, brandColors, onAiSuggest, onDelete, onBack }) {
+function TextControls({ obj, canvas, brandColors, fontOptions, onAiSuggest, onDelete, onBack, onEdit }) {
   const [text, setText] = useState(obj?.text ?? "");
   const [fontSize, setFontSize] = useState(Math.round(obj?.fontSize ?? 24));
   const [fontFamily, setFontFamily] = useState(obj?.fontFamily ?? "Sora");
@@ -504,6 +507,21 @@ function TextControls({ obj, canvas, brandColors, onAiSuggest, onDelete, onBack 
   const [color, setColor] = useState(typeof obj?.fill === "string" ? obj.fill : "#ffffff");
   const [opacity, setOpacity] = useState(obj?.opacity ?? 1);
   const [shadow, setShadow] = useState(!!obj?.shadow);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestError, setSuggestError] = useState(null);
+
+  async function suggest() {
+    setSuggesting(true);
+    setSuggestError(null);
+    try {
+      const newText = await onAiSuggest();
+      if (newText) setText(newText);
+    } catch (err) {
+      setSuggestError(err?.response?.data?.error || "Couldn't get a suggestion. Try again.");
+    } finally {
+      setSuggesting(false);
+    }
+  }
 
   useEffect(() => {
     if (!obj) return;
@@ -521,6 +539,7 @@ function TextControls({ obj, canvas, brandColors, onAiSuggest, onDelete, onBack 
     if (!obj || !canvas) return;
     obj.set(props);
     canvas.renderAll();
+    onEdit?.();
   }
 
   return (
@@ -540,17 +559,19 @@ function TextControls({ obj, canvas, brandColors, onAiSuggest, onDelete, onBack 
         className="w-full text-[12px] rounded-xl border border-gray-200 px-3 py-2 resize-none outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
       />
       <button
-        onClick={onAiSuggest}
-        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 transition-colors"
+        onClick={suggest}
+        disabled={suggesting}
+        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
       >
-        <Sparkles className="h-3 w-3" />
-        Suggest text with AI
+        {suggesting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+        {suggesting ? "Thinking…" : "Suggest text with AI"}
       </button>
+      {suggestError && <p className="text-[11px] text-red-500 -mt-2">{suggestError}</p>}
 
       <div>
         <SectionHead label="Font" />
-        <select value={fontFamily} onChange={(e) => { setFontFamily(e.target.value); update({ fontFamily: e.target.value }); }} className="w-full text-[12px] rounded-lg border border-gray-200 px-2 py-1.5 outline-none focus:border-indigo-400">
-          {FONT_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
+        <select value={fontFamily} onChange={(e) => { const f = e.target.value; setFontFamily(f); loadGoogleFont(f).then(() => { update({ fontFamily: f }); obj?.initDimensions?.(); canvas?.renderAll(); }); }} className="w-full text-[12px] rounded-lg border border-gray-200 px-2 py-1.5 outline-none focus:border-indigo-400">
+          {fontOptions.map((f) => <option key={f} value={f}>{f}</option>)}
         </select>
       </div>
 
@@ -608,7 +629,7 @@ function TextControls({ obj, canvas, brandColors, onAiSuggest, onDelete, onBack 
 }
 
 // ── Canvas image controls ──────────────────────────────────────────────────
-function CanvasImageControls({ obj, canvas, onDelete, onBack }) {
+function CanvasImageControls({ obj, canvas, onDelete, onBack, onEdit }) {
   const [opacity, setOpacity] = useState(Math.round((obj?.opacity ?? 1) * 100));
 
   useEffect(() => {
@@ -619,6 +640,7 @@ function CanvasImageControls({ obj, canvas, onDelete, onBack }) {
     if (!obj || !canvas) return;
     obj.set(props);
     canvas.renderAll();
+    onEdit?.();
   }
 
   return (
@@ -648,8 +670,8 @@ function CanvasImageControls({ obj, canvas, onDelete, onBack }) {
       <div>
         <p className="text-[11px] text-gray-400 mb-2">Arrange</p>
         <div className="flex gap-1.5">
-          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
-          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
+          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
+          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
         </div>
       </div>
     </div>
@@ -657,7 +679,7 @@ function CanvasImageControls({ obj, canvas, onDelete, onBack }) {
 }
 
 // ── Icon controls ──────────────────────────────────────────────────────────
-function IconControls({ obj, canvas, brandColors, onDelete, onBack }) {
+function IconControls({ obj, canvas, brandColors, onDelete, onBack, onEdit }) {
   const [color, setColor] = useState(obj?.iconColor ?? "#ffffff");
   const [opacity, setOpacity] = useState(obj?.opacity ?? 1);
 
@@ -677,6 +699,7 @@ function IconControls({ obj, canvas, brandColors, onDelete, onBack }) {
       obj.set({ iconColor: newColor });
       canvas.renderAll();
       setColor(newColor);
+      onEdit?.();
     }, { crossOrigin: "anonymous" });
   }
 
@@ -697,7 +720,7 @@ function IconControls({ obj, canvas, brandColors, onDelete, onBack }) {
             color={color}
             onChange={recolor}
             opacity={opacity}
-            onOpacityChange={(v) => { setOpacity(v); obj?.set({ opacity: v }); canvas?.renderAll(); }}
+            onOpacityChange={(v) => { setOpacity(v); obj?.set({ opacity: v }); canvas?.renderAll(); onEdit?.(); }}
           />
           <BrandSwatches colors={brandColors} onSelect={recolor} />
         </div>
@@ -706,8 +729,8 @@ function IconControls({ obj, canvas, brandColors, onDelete, onBack }) {
       <div>
         <p className="text-[11px] text-gray-400 mb-2">Arrange</p>
         <div className="flex gap-1.5">
-          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
-          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
+          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
+          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
         </div>
       </div>
     </div>
@@ -715,7 +738,7 @@ function IconControls({ obj, canvas, brandColors, onDelete, onBack }) {
 }
 
 // ── Shape controls ─────────────────────────────────────────────────────────
-function ShapeControls({ obj, canvas, brandColors, onDelete, onBack }) {
+function ShapeControls({ obj, canvas, brandColors, onDelete, onBack, onEdit }) {
   const [color, setColor] = useState(typeof obj?.fill === "string" && obj?.fill ? obj.fill : "#6366f1");
   const [opacity, setOpacity] = useState(obj?.opacity ?? 1);
   const [strokeColor, setStrokeColor] = useState(obj?.stroke && obj.stroke !== "transparent" ? obj.stroke : "#000000");
@@ -733,6 +756,7 @@ function ShapeControls({ obj, canvas, brandColors, onDelete, onBack }) {
     if (!obj || !canvas) return;
     obj.set(props);
     canvas.renderAll();
+    onEdit?.();
   }
 
   const isLine = obj?.type === "line";
@@ -803,8 +827,8 @@ function ShapeControls({ obj, canvas, brandColors, onDelete, onBack }) {
       <div>
         <p className="text-[11px] text-gray-400 mb-2">Arrange</p>
         <div className="flex gap-1.5">
-          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
-          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
+          <button onClick={() => { canvas?.bringToFront(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Front</button>
+          <button onClick={() => { canvas?.sendToBack(obj); canvas?.renderAll(); onEdit?.(); }} className="flex-1 py-1.5 rounded-lg bg-gray-100 text-[11px] text-gray-600 hover:bg-gray-200 transition-colors">Back</button>
         </div>
       </div>
     </div>
@@ -812,7 +836,7 @@ function ShapeControls({ obj, canvas, brandColors, onDelete, onBack }) {
 }
 
 // ── Logo controls ──────────────────────────────────────────────────────────
-function LogoControls({ obj, canvas, settings, onBack }) {
+function LogoControls({ obj, canvas, settings, onBack, onEdit }) {
   const positions = [
     { key: "tl", label: "↖ Top left" }, { key: "tr", label: "↗ Top right" },
     { key: "bl", label: "↙ Bottom left" }, { key: "br", label: "↘ Bottom right" },
@@ -826,7 +850,9 @@ function LogoControls({ obj, canvas, settings, onBack }) {
     const pad = 16;
     const pts = { tl: [pad, pad], tr: [w - ow - pad, pad], bl: [pad, h - oh - pad], br: [w - ow - pad, h - oh - pad], bc: [(w - ow) / 2, h - oh - pad] };
     obj.set({ left: pts[pos][0], top: pts[pos][1] });
+    obj.setCoords();
     canvas.renderAll();
+    onEdit?.();
   }
 
   return (
@@ -846,7 +872,7 @@ function LogoControls({ obj, canvas, settings, onBack }) {
       <div>
         <SectionHead label="Size" />
         <input type="range" min={20} max={120} defaultValue={50}
-          onChange={(e) => { if (!obj || !canvas) return; obj.scaleToWidth(+e.target.value); canvas.renderAll(); }}
+          onChange={(e) => { if (!obj || !canvas) return; obj.scaleToWidth(+e.target.value); canvas.renderAll(); onEdit?.(); }}
           className="w-full accent-indigo-500" />
       </div>
     </div>
@@ -862,8 +888,8 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   const [sizeKey, setSizeKey] = useState("square");
   const [selectedObj, setSelectedObj] = useState(null);
   const [bgType, setBgType] = useState("solid");
-  const [bgSolid, setBgSolid] = useState(settings?.primaryColor ?? "#6366f1");
-  const [bgGradient, setBgGradient] = useState({ color1: settings?.primaryColor ?? "#6366f1", color2: settings?.secondaryColor ?? "#818cf8", dir: GRADIENT_DIRECTIONS[0] });
+  const [bgSolid, setBgSolid] = useState(settings?.brandPrimaryColor ?? "#6366f1");
+  const [bgGradient, setBgGradient] = useState({ color1: settings?.brandPrimaryColor ?? "#6366f1", color2: settings?.brandSecondaryColor ?? "#818cf8", dir: GRADIENT_DIRECTIONS[0] });
   const [iconColor, setIconColor] = useState("#ffffff");
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -882,6 +908,10 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   const historyRef = useRef({ states: [], index: -1 });
   const brandRef = useRef(null);
   const imageFileRef = useRef(null);
+  const stageRef = useRef(null);
+  const dirtyRef = useRef(false); // true once the user has changed the design
+  const editTimerRef = useRef(null);
+  const [scale, setScale] = useState(1);
 
   // Close floating menus on outside click
   useEffect(() => {
@@ -893,15 +923,15 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
-  const brandColors = [settings?.primaryColor ?? "#6366f1", settings?.secondaryColor ?? "#818cf8", "#ffffff", "#000000", "#f3f4f6"].filter(Boolean);
-
   const brand = {
-    primaryColor: settings?.primaryColor ?? "#6366f1",
-    secondaryColor: settings?.secondaryColor ?? "#818cf8",
-    fontFamily: settings?.fontFamily ?? "Sora",
+    primaryColor: settings?.brandPrimaryColor ?? "#6366f1",
+    secondaryColor: settings?.brandSecondaryColor ?? "#818cf8",
+    fontFamily: settings?.brandFontFamily ?? "Sora",
     logoUrl: settings?.logoFullUrl || settings?.logoIconUrl,
   };
   brandRef.current = brand;
+  const brandColors = [...new Set([brand.primaryColor, brand.secondaryColor, "#ffffff", "#000000", "#f3f4f6"])];
+  const fontOptions = FONT_OPTIONS.includes(brand.fontFamily) ? FONT_OPTIONS : [brand.fontFamily, ...FONT_OPTIONS];
 
   // ── Canvas init ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -917,8 +947,9 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     canvas.on("selection:created", (e) => setSelectedObj(e.selected?.[0] ?? null));
     canvas.on("selection:updated", (e) => setSelectedObj(e.selected?.[0] ?? null));
     canvas.on("selection:cleared", () => setSelectedObj(null));
-    canvas.on("object:modified", saveHistory);
+    canvas.on("object:modified", () => { dirtyRef.current = true; saveHistory(); });
     canvas.on("object:added", saveHistory);
+    canvas.on("text:changed", recordEdit);
 
     function handleKeyDown(e) {
       if (e.key !== "Delete" && e.key !== "Backspace") return;
@@ -926,23 +957,80 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
       if (tag === "INPUT" || tag === "TEXTAREA" || document.activeElement?.isContentEditable) return;
       const active = fabricRef.current?.getActiveObject();
       if (!active) return;
+      if (active.isEditing) return; // deleting letters while typing on the canvas
       fabricRef.current.remove(active);
       fabricRef.current.renderAll();
       setSelectedObj(null);
+      dirtyRef.current = true;
       saveHistory();
     }
     window.addEventListener("keydown", handleKeyDown);
 
-    applyTemplate(templateKey, brandRef.current, canvas, size);
-    if (prefill?.text) {
-      setTimeout(() => {
+    renderTemplate(templateKey, sizeKey).then(() => {
+      if (prefill?.text) {
         const obj = canvas.getObjects().find((o) => o.id === "primary-text");
         if (obj) { obj.set({ text: prefill.text }); canvas.renderAll(); }
-      }, 100);
-    }
-    saveHistory();
+      }
+    });
     return () => { canvas.dispose(); fabricRef.current = null; window.removeEventListener("keydown", handleKeyDown); };
   }, [open]); // eslint-disable-line
+
+  // Brand settings can arrive after the builder opens — redraw with them if nothing's been changed yet
+  const brandKey = `${brand.primaryColor}|${brand.secondaryColor}|${brand.fontFamily}|${brand.logoUrl ?? ""}`;
+  useEffect(() => {
+    setBgSolid(brand.primaryColor);
+    setBgGradient((g) => ({ ...g, color1: brand.primaryColor, color2: brand.secondaryColor }));
+    if (fabricRef.current && !dirtyRef.current) renderTemplate(templateKey, sizeKey);
+  }, [brandKey]); // eslint-disable-line
+
+  // Keep the canvas as large as the space allows (and on screen on phones). The design
+  // is laid out at the size's display dimensions; only the on-screen size changes.
+  const fitCanvas = useCallback(() => {
+    const canvas = fabricRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+    const size = PLATFORM_SIZES[canvas.__sizeKey ?? "square"];
+    const s = Math.min((stage.clientWidth - 32) / size.displayW, (stage.clientHeight - 32) / size.displayH, 1.5);
+    const next = Math.max(0.2, s);
+    // Draw at the on-screen pixel size (Fabric's retina scaling) so text stays sharp when enlarged.
+    // Export is unaffected: toDataURL ignores this unless asked.
+    fabric.devicePixelRatio = (window.devicePixelRatio || 1) * next;
+    canvas.setDimensions({ width: `${size.displayW * next}px`, height: `${size.displayH * next}px` }, { cssOnly: true });
+    canvas.requestRenderAll();
+    setScale(next);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !stageRef.current) return;
+    const ro = new ResizeObserver(() => fitCanvas());
+    ro.observe(stageRef.current);
+    return () => ro.disconnect();
+  }, [open, fitCanvas]);
+
+  async function renderTemplate(key, sKey) {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    await loadGoogleFont(brandRef.current.fontFamily);
+    if (fabricRef.current !== canvas) return; // closed while the font loaded
+    canvas.__sizeKey = sKey;
+    applyTemplate(key, brandRef.current, canvas, PLATFORM_SIZES[sKey]);
+    fitCanvas();
+    setSelectedObj(null);
+    dirtyRef.current = false;
+    historyRef.current = { states: [], index: -1 };
+    setTimeout(saveHistory, 50);
+  }
+
+  function confirmReplace(message) {
+    return !dirtyRef.current || window.confirm(message);
+  }
+
+  // Edits from the side panel come in bursts (sliders, typing) — save one undo step per burst
+  function recordEdit() {
+    dirtyRef.current = true;
+    clearTimeout(editTimerRef.current);
+    editTimerRef.current = setTimeout(saveHistory, 400);
+  }
 
   function saveHistory() {
     const canvas = fabricRef.current;
@@ -959,6 +1047,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     const h = historyRef.current;
     if (h.index <= 0) return;
     h.index--;
+    dirtyRef.current = true;
     fabricRef.current?.loadFromJSON(h.states[h.index], () => { fabricRef.current?.renderAll(); setCanUndo(h.index > 0); setCanRedo(true); setSelectedObj(null); });
   }
 
@@ -966,6 +1055,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     const h = historyRef.current;
     if (h.index >= h.states.length - 1) return;
     h.index++;
+    dirtyRef.current = true;
     fabricRef.current?.loadFromJSON(h.states[h.index], () => { fabricRef.current?.renderAll(); setCanUndo(true); setCanRedo(h.index < h.states.length - 1); setSelectedObj(null); });
   }
 
@@ -976,29 +1066,23 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   }
 
   function changeTemplate(key) {
+    if (key === templateKey && !dirtyRef.current) return;
+    if (!confirmReplace("Switch templates? This replaces your current design.")) return;
     setTemplateKey(key);
-    const canvas = fabricRef.current;
-    if (!canvas) return;
-    applyTemplate(key, brandRef.current, canvas, PLATFORM_SIZES[sizeKey]);
-    setSelectedObj(null);
-    setTimeout(saveHistory, 50);
+    renderTemplate(key, sizeKey);
   }
 
   function changeSize(key) {
+    if (key === sizeKey) return;
+    if (!confirmReplace("Change the size? The template will be laid out again and your edits will be lost.")) return;
     setSizeKey(key);
-    const canvas = fabricRef.current;
-    if (!canvas) return;
-    const size = PLATFORM_SIZES[key];
-    canvas.setWidth(size.displayW);
-    canvas.setHeight(size.displayH);
-    applyTemplate(templateKey, brandRef.current, canvas, size);
-    setSelectedObj(null);
-    setTimeout(saveHistory, 50);
+    renderTemplate(templateKey, key);
   }
 
   function applyBg(type, opts = {}) {
     const canvas = fabricRef.current;
     if (!canvas) return;
+    recordEdit();
     if (type === "solid") {
       const c = opts.solid ?? bgSolid;
       canvas.setBackgroundColor(c, canvas.renderAll.bind(canvas));
@@ -1015,9 +1099,6 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         img.scaleToWidth(canvas.getWidth());
         canvas.setBackgroundImage(img, canvas.renderAll.bind(canvas), { originX: "center", originY: "center", left: canvas.getWidth() / 2, top: canvas.getHeight() / 2 });
       });
-    } else if (type === "pattern") {
-      canvas.setBackgroundColor("#f9fafb", canvas.renderAll.bind(canvas));
-      canvas.setBackgroundImage(null, canvas.renderAll.bind(canvas));
     }
   }
 
@@ -1046,14 +1127,14 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     const canvas = fabricRef.current;
     if (!canvas) return;
     const textCount = canvas.getObjects().filter((o) => o.customType === "text").length;
-    if (textCount >= 4) return;
     const t = new fabric.Textbox("New text block", {
-      left: 40, top: 40 + textCount * 30,
+      left: 40, top: 40 + (textCount % 8) * 30,
       width: canvas.getWidth() - 80,
       fontSize: 24, fontFamily: brandRef.current?.fontFamily ?? "Sora",
       fill: "#ffffff", textAlign: "center",
       id: `text-${Date.now()}`, customType: "text", name: "Text",
     });
+    dirtyRef.current = true;
     canvas.add(t);
     canvas.setActiveObject(t);
     setSelectedObj(t);
@@ -1078,6 +1159,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
       obj = new fabric.Line([cx - 60, cy, cx + 60, cy], { stroke: fill, strokeWidth: 4, fill: "", id: `shape-${Date.now()}`, customType: "shape", name: "Line" });
     }
     if (obj) {
+      dirtyRef.current = true;
       canvas.add(obj);
       canvas.setActiveObject(obj);
       setSelectedObj(obj);
@@ -1096,6 +1178,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
       const maxW = Math.min(canvas.getWidth() * 0.6, 220);
       if (img.width > maxW) img.scaleToWidth(maxW);
       img.set({ left: 40, top: 40, id: `img-${Date.now()}`, customType: "canvasImage", name: "Image" });
+      dirtyRef.current = true;
       canvas.add(img);
       canvas.setActiveObject(img);
       setSelectedObj(img);
@@ -1120,6 +1203,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         iconName: name,
         iconColor,
       });
+      dirtyRef.current = true;
       canvas.add(img);
       canvas.setActiveObject(img);
       setSelectedObj(img);
@@ -1133,26 +1217,25 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     canvas.remove(selectedObj);
     setSelectedObj(null);
     canvas.renderAll();
+    dirtyRef.current = true;
     saveHistory();
   }
 
   function resetCanvas() {
-    const canvas = fabricRef.current;
-    if (!canvas) return;
-    applyTemplate(templateKey, brandRef.current, canvas, PLATFORM_SIZES[sizeKey]);
-    setSelectedObj(null);
-    setTimeout(saveHistory, 50);
+    if (!confirmReplace("Start this template over? Your edits will be lost.")) return;
+    renderTemplate(templateKey, sizeKey);
   }
 
+  // Returns the new text (the panel shows it); throws so the panel can show the error
   async function handleAiSuggest() {
-    if (!selectedObj) return;
-    try {
-      const token = await getToken();
-      const res = await api.post("/ai/suggest", { topic: `Short punchy text for a "${selectedObj.name || "text block"}" in a social media graphic`, platforms: ["instagram"], maxTokens: 80 }, { headers: { Authorization: `Bearer ${token}` } });
-      const suggestion = res.data?.suggestion || res.data?.caption || "";
-      const clean = suggestion.replace(/#\w+/g, "").replace(/\n\n[\s\S]*/g, "").trim();
-      if (clean && fabricRef.current) { selectedObj.set({ text: clean }); fabricRef.current.renderAll(); }
-    } catch { /* silently fail */ }
+    if (!selectedObj) return null;
+    const token = await getToken();
+    const res = await api.post("/ai/suggest", { topic: `Short punchy text for a "${selectedObj.name || "text block"}" in a social media graphic`, platforms: ["instagram"], maxTokens: 80 }, { headers: { Authorization: `Bearer ${token}` } });
+    const suggestion = res.data?.suggestion || res.data?.caption || "";
+    const clean = suggestion.replace(/#\w+/g, "").replace(/\n\n[\s\S]*/g, "").trim();
+    if (!clean) throw new Error("empty");
+    if (fabricRef.current) { selectedObj.set({ text: clean }); fabricRef.current.renderAll(); recordEdit(); }
+    return clean;
   }
 
   async function handleExport() {
@@ -1161,8 +1244,15 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     setExporting(true);
     try {
       canvas.discardActiveObject();
+      // The "LOGO" placeholder (shown when no logo is uploaded) is a hint, not part of the design
+      const placeholders = canvas.getObjects().filter((o) => o.id === "logo" && o.type === "textbox" && o.visible !== false);
+      placeholders.forEach((o) => o.set({ visible: false }));
       canvas.renderAll();
-      const dataUrl = canvas.toDataURL({ format: "png", multiplier: EXPORT_MULT });
+      const size = PLATFORM_SIZES[sizeKey];
+      // The canvas is laid out at display size; scale up to the platform's real pixel size
+      const dataUrl = canvas.toDataURL({ format: "png", multiplier: size.exportW / size.displayW });
+      placeholders.forEach((o) => o.set({ visible: true }));
+      canvas.renderAll();
       const arr = dataUrl.split(","), mime = arr[0].match(/:(.*?);/)[1];
       const bstr = atob(arr[1]), u8 = new Uint8Array(bstr.length);
       for (let i = 0; i < bstr.length; i++) u8[i] = bstr.charCodeAt(i);
@@ -1181,11 +1271,11 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
 
   // Controls panel content (shared between desktop right panel and mobile drawer)
   function ControlsContent() {
-    if (isTextSelected) return <TextControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} onAiSuggest={handleAiSuggest} onDelete={deleteSelected} onBack={deselect} />;
-    if (isLogoSelected) return <LogoControls obj={selectedObj} canvas={fabricRef.current} settings={settings} onBack={deselect} />;
-    if (isImageSelected) return <CanvasImageControls obj={selectedObj} canvas={fabricRef.current} onDelete={deleteSelected} onBack={deselect} />;
-    if (isShapeSelected) return <ShapeControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} onDelete={deleteSelected} onBack={deselect} />;
-    if (isIconSelected) return <IconControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} onDelete={deleteSelected} onBack={deselect} />;
+    if (isTextSelected) return <TextControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} fontOptions={fontOptions} onAiSuggest={handleAiSuggest} onDelete={deleteSelected} onBack={deselect} onEdit={recordEdit} />;
+    if (isLogoSelected) return <LogoControls obj={selectedObj} canvas={fabricRef.current} settings={settings} onBack={deselect} onEdit={recordEdit} />;
+    if (isImageSelected) return <CanvasImageControls obj={selectedObj} canvas={fabricRef.current} onDelete={deleteSelected} onBack={deselect} onEdit={recordEdit} />;
+    if (isShapeSelected) return <ShapeControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} onDelete={deleteSelected} onBack={deselect} onEdit={recordEdit} />;
+    if (isIconSelected) return <IconControls obj={selectedObj} canvas={fabricRef.current} brandColors={brandColors} onDelete={deleteSelected} onBack={deselect} onEdit={recordEdit} />;
     return (
       <>
         <BackgroundControls bgType={bgType} setBgType={setBgType} bgSolid={bgSolid} setBgSolid={setBgSolid} bgGradient={bgGradient} setBgGradient={setBgGradient} brandColors={brandColors} onApplyBg={applyBg} onPhotoUpload={handlePhotoUpload} onAiGenerate={handleAiGenerateBg} aiGenerating={bgAiGenerating} />
@@ -1233,7 +1323,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
             {s.shortLabel}
           </button>
         ))}
-        <span className="text-[10px] text-gray-400 ml-2 hidden sm:block flex-shrink-0">{currentSize.exportW}×{currentSize.exportH} export</span>
+        <span className="text-[10px] text-gray-400 ml-2 hidden sm:block flex-shrink-0">{currentSize.platforms} · {currentSize.exportW}×{currentSize.exportH}</span>
       </div>
 
       {/* Main body */}
@@ -1251,12 +1341,14 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         </div>
 
         {/* Center — canvas */}
-        <div className="flex-1 flex flex-col items-center justify-center overflow-hidden bg-[#E8E8E5] p-4 lg:p-8">
-          <div className="relative shadow-2xl" style={{ width: currentSize.displayW, height: currentSize.displayH }}>
-            <canvas ref={canvasElRef} />
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#E8E8E5]">
+          <div ref={stageRef} className="flex-1 min-h-0 flex items-center justify-center">
+            <div className="relative shadow-2xl" style={{ width: currentSize.displayW * scale, height: currentSize.displayH * scale }}>
+              <canvas ref={canvasElRef} />
+            </div>
           </div>
           {/* Action row */}
-          <div className="flex gap-2 mt-4">
+          <div className="flex flex-wrap justify-center gap-2 px-3 py-3 flex-shrink-0">
             <button onClick={addTextBlock}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-gray-600 bg-white border border-gray-200 hover:border-gray-300 transition-colors shadow-sm">
               <Type className="h-3.5 w-3.5" />

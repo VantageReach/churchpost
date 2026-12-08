@@ -132,7 +132,7 @@ async function facebookPost(externalId, token, problems) {
   const m = { likes, comments, shares, saves: null };
   return {
     impressions: views, reach, ...m, clicks, videoViews, videoWatchTime: null,
-    engagementRate: engagementRate(m, reach ?? views),
+    engagementRate: engagementRate(m, reach || views),
   };
 }
 
@@ -172,7 +172,7 @@ async function instagramPost(mediaId, token, problems) {
   return {
     impressions: num(ins.views), reach, ...m, clicks: null,
     videoViews: kind === "REELS" || kind === "VIDEO" ? num(ins.views) : null, videoWatchTime: null,
-    engagementRate: engagementRate(m, reach ?? num(ins.views)),
+    engagementRate: engagementRate(m, reach || num(ins.views)),
   };
 }
 

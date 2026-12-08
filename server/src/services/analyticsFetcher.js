@@ -33,13 +33,14 @@ function classifyMeta(err) {
 
 // Collects what went wrong for one platform during a sync, for an honest status message
 class Problems {
-  constructor() { this.permission = false; this.permissionDetail = null; this.other = []; }
+  constructor() { this.permission = false; this.permissionDetail = null; this.refused = new Set(); this.other = []; }
   note(err, where) {
     const kind = classifyMeta(err);
     if (kind === "reconnect") throw new ReconnectNeeded(metaError(err).message);
     if (kind === "permission") {
       this.permission = true;
-      this.permissionDetail ??= `${where}: ${metaError(err).message}`;
+      this.refused.add(where);
+      this.permissionDetail ??= metaError(err).message;
     }
     else this.other.push(`${where}: ${metaError(err).message}`);
   }
@@ -92,38 +93,37 @@ function engagementRate({ likes, comments, shares, saves }, base) {
 // ── Facebook ─────────────────────────────────────────────────────────────────
 
 async function facebookPost(externalId, token, problems) {
-  let likes = null, comments = null, shares = null, isVideo = false;
-  try {
-    // Reactions, comments and shares come with the basic page permission — no insights needed
-    const d = await graph(externalId, {
-      fields: "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares",
-    }, token);
-    likes = d.reactions?.summary?.total_count ?? null;
-    comments = d.comments?.summary?.total_count ?? null;
-    shares = d.shares?.count ?? 0;
-  } catch (err) {
-    if (classifyMeta(err) === "reconnect") problems.note(err, "post");
-    // Videos and reels are stored by their video ID, which has different fields
+  let likes = null, comments = null, shares = null;
+  // Feed posts are stored as PAGEID_POSTID; videos and reels by their bare video ID, which has different fields
+  const isVideo = !String(externalId).includes("_");
+
+  // Each count is read on its own, so one refused permission doesn't hide the others,
+  // and the notice can name exactly which one Meta refused
+  async function count(field, label, pick) {
     try {
-      const d = await graph(externalId, { fields: "likes.summary(true).limit(0),comments.summary(true).limit(0)" }, token);
-      likes = d.likes?.summary?.total_count ?? null;
-      comments = d.comments?.summary?.total_count ?? null;
-      isVideo = true;
-    } catch (err2) {
-      // Deleted posts and expired stories just have no stats — only report access problems
-      if (classifyMeta(err2) !== "other") problems.note(err2, "Facebook post");
-      return null;
+      return pick(await graph(externalId, { fields: field }, token));
+    } catch (err) {
+      const kind = classifyMeta(err);
+      if (kind !== "other") problems.note(err, `Facebook post ${label}`);
+      return kind === "other" ? undefined : null; // undefined: the post itself may be gone
     }
   }
+  const likeField = isVideo ? "likes.summary(true).limit(0)" : "reactions.summary(total_count).limit(0)";
+  likes = await count(likeField, "reactions", (d) => (isVideo ? d.likes : d.reactions)?.summary?.total_count ?? null);
+  comments = await count("comments.summary(total_count).limit(0)", "comments", (d) => d.comments?.summary?.total_count ?? null);
+  if (!isVideo) shares = await count("shares", "shares", (d) => d.shares?.count ?? 0);
+  // Deleted posts and expired stories have no stats at all
+  if (likes === undefined && comments === undefined && (isVideo || shares === undefined)) return null;
+  likes ??= null; comments ??= null; shares ??= null;
 
   let views = null, reach = null, clicks = null, videoViews = null;
   if (isVideo) {
-    const ins = await insights(externalId, "video_insights", ["total_video_views", "total_video_views_unique"], token, {}, problems, "Facebook video");
+    const ins = await insights(externalId, "video_insights", ["total_video_views", "total_video_views_unique"], token, {}, problems, "Facebook video views");
     videoViews = num(ins.total_video_views);
     views = videoViews;
     reach = num(ins.total_video_views_unique);
   } else {
-    const ins = await insights(externalId, "insights", ["post_media_view", "post_total_media_view_unique", "post_clicks"], token, {}, problems, "Facebook post");
+    const ins = await insights(externalId, "insights", ["post_media_view", "post_total_media_view_unique", "post_clicks"], token, {}, problems, "Facebook post views");
     views = num(ins.post_media_view);
     reach = num(ins.post_total_media_view_unique);
     clicks = num(ins.post_clicks);
@@ -404,8 +404,9 @@ export async function syncOrgAnalytics(organizationId) {
         message = platform === "youtube"
           ? "YouTube's 28-day views need permission. Reconnect YouTube in Settings → Integrations and allow access to analytics."
           : `Some ${PLATFORM_LABEL[platform]} stats need permission. Reconnect Facebook & Instagram in Settings → Integrations and allow access to insights.`
+            + (problems.refused.size ? ` Refused: ${[...problems.refused].join(", ")}.` : "")
             + (problems.permissionDetail ? ` (Meta said: ${problems.permissionDetail})` : "");
-        console.warn(`[analytics] ${platform} permission problem for org ${organizationId}:`, problems.permissionDetail);
+        console.warn(`[analytics] ${platform} permission problem for org ${organizationId}:`, [...problems.refused], problems.permissionDetail);
       } else if (problems.other.length) {
         status = "partial";
         message = `Some ${PLATFORM_LABEL[platform]} stats couldn't be read: ${problems.other[0]}`;

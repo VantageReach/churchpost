@@ -33,11 +33,14 @@ function classifyMeta(err) {
 
 // Collects what went wrong for one platform during a sync, for an honest status message
 class Problems {
-  constructor() { this.permission = false; this.other = []; }
+  constructor() { this.permission = false; this.permissionDetail = null; this.other = []; }
   note(err, where) {
     const kind = classifyMeta(err);
     if (kind === "reconnect") throw new ReconnectNeeded(metaError(err).message);
-    if (kind === "permission") this.permission = true;
+    if (kind === "permission") {
+      this.permission = true;
+      this.permissionDetail ??= `${where}: ${metaError(err).message}`;
+    }
     else this.other.push(`${where}: ${metaError(err).message}`);
   }
 }
@@ -236,7 +239,7 @@ async function youtubeVideos(videoIds, token) {
   return out;
 }
 
-async function youtubeAccount(channelId, token) {
+async function youtubeAccount(channelId, token, problems) {
   const { data } = await axios.get("https://www.googleapis.com/youtube/v3/channels", {
     headers: { Authorization: `Bearer ${token}` },
     params: { part: "statistics", id: channelId },
@@ -252,7 +255,18 @@ async function youtubeAccount(channelId, token) {
       timeout: 20000,
     });
     views28 = num(r?.rows?.[0]?.[0]);
-  } catch { /* YouTube Analytics is optional; channel totals still count */ }
+  } catch (err) {
+    // Optional: channel totals still count. Say why the 28-day views are missing.
+    const e = err?.response?.data?.error;
+    const reason = e?.errors?.[0]?.reason || e?.status || "";
+    if (/accessNotConfigured|SERVICE_DISABLED/i.test(reason) || /has not been used|is disabled/i.test(e?.message || "")) {
+      problems.other.push("YouTube views need the YouTube Analytics API turned on in Google Cloud.");
+    } else if (err?.response?.status === 403 || err?.response?.status === 401) {
+      problems.permission = true;
+    } else {
+      problems.other.push(`YouTube views: ${e?.message || err.message}`);
+    }
+  }
   return {
     followers: s && !s.hiddenSubscriberCount ? num(Number(s.subscriberCount)) : null,
     following: null,
@@ -323,7 +337,7 @@ async function syncPlatform(account, posts, { withAccount = true } = {}) {
     }
   } else if (platform === "youtube") {
     const token = await youtubeToken(account);
-    if (withAccount) await saveAccountMetrics(account.organizationId, platform, await youtubeAccount(account.accountId, token));
+    if (withAccount) await saveAccountMetrics(account.organizationId, platform, await youtubeAccount(account.accountId, token, problems));
     const stats = await youtubeVideos(results.map((r) => r.result.externalId), token);
     for (const { postId, result } of results) {
       if (stats[result.externalId]) { await savePostMetrics(postId, platform, stats[result.externalId]); saved++; }
@@ -387,7 +401,11 @@ export async function syncOrgAnalytics(organizationId) {
       let status = "success", message = null;
       if (problems.permission) {
         status = "partial";
-        message = `Some ${PLATFORM_LABEL[platform]} stats (views and reach) need permission. Reconnect Facebook & Instagram in Settings → Integrations and allow access to insights.`;
+        message = platform === "youtube"
+          ? "YouTube's 28-day views need permission. Reconnect YouTube in Settings → Integrations and allow access to analytics."
+          : `Some ${PLATFORM_LABEL[platform]} stats need permission. Reconnect Facebook & Instagram in Settings → Integrations and allow access to insights.`
+            + (problems.permissionDetail ? ` (Meta said: ${problems.permissionDetail})` : "");
+        console.warn(`[analytics] ${platform} permission problem for org ${organizationId}:`, problems.permissionDetail);
       } else if (problems.other.length) {
         status = "partial";
         message = `Some ${PLATFORM_LABEL[platform]} stats couldn't be read: ${problems.other[0]}`;

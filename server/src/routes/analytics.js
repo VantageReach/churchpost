@@ -6,6 +6,7 @@ const router = Router();
 
 // A sync stuck on "syncing" this long died with the server (e.g. a deploy) — say so instead of spinning
 const STALLED_MS = 20 * 60 * 1000;
+const AUTO_SYNC_AFTER_MS = 3 * 60 * 60 * 1000; // numbers older than 3 hours refresh when the page opens
 function syncStatusView(s) {
   if (s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() > STALLED_MS) {
     return { ...s, status: "error", errorMessage: "The last sync didn't finish. Click Sync now to try again." };
@@ -29,21 +30,33 @@ router.get("/overview", async (req, res, next) => {
     const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30));
     const since = new Date(Date.now() - days * 86400000);
 
-    const [posts, accountRows, syncRows] = await Promise.all([
+    // Opening Analytics refreshes stale numbers by itself; the page then shows "Syncing…" and updates
+    const lastRows = await prisma.analyticsSync.findMany({ where: { organizationId }, select: { lastSyncedAt: true, updatedAt: true, status: true } });
+    const busy = lastRows.some((s) => s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() < STALLED_MS);
+    const last = Math.max(0, ...lastRows.map((s) => new Date(s.lastSyncedAt ?? s.updatedAt ?? 0).getTime()));
+    if (!busy && !req.org.isDemo && Date.now() - last > AUTO_SYNC_AFTER_MS) {
+      const hasAccounts = await prisma.platformAccount.count({ where: { organizationId } });
+      if (hasAccounts) await enqueueOrgAnalyticsSync(organizationId).catch((e) => console.error("[analytics] auto-sync failed:", e.message));
+    }
+
+    const [posts, accountRows, syncRows, connectedRows] = await Promise.all([
       prisma.post.findMany({
         where: { organizationId, status: { in: ["PUBLISHED", "PARTIAL"] }, publishedAt: { gte: since } },
         select: { id: true, postMetrics: { orderBy: { snapshotDate: "desc" } } },
       }),
       prisma.accountMetrics.findMany({ where: { organizationId }, orderBy: { snapshotDate: "desc" } }),
       prisma.analyticsSync.findMany({ where: { organizationId } }),
+      prisma.platformAccount.findMany({ where: { organizationId }, select: { platform: true } }),
     ]);
+    const connectedPlatforms = [...new Set(connectedRows.map((a) => a.platform))];
 
     const latest = posts.flatMap((p) => Object.values(latestByPlatform(p.postMetrics)));
     const sum = (key) => latest.reduce((s, m) => s + (m[key] || 0), 0);
     const rates = latest.map((m) => m.engagementRate).filter((r) => r != null);
 
-    // Accounts: latest reading, and the change in followers since the start of the window
-    const accountMetrics = latestByPlatform(accountRows);
+    // Accounts: latest reading for each connected platform (old readings from disconnected ones are left out),
+    // and the change in followers since the start of the window
+    const accountMetrics = Object.fromEntries(Object.entries(latestByPlatform(accountRows)).filter(([p]) => connectedPlatforms.includes(p)));
     const followerChange = {};
     for (const [platform, now] of Object.entries(accountMetrics)) {
       const older = accountRows.filter((r) => r.platform === platform && r.followers != null && r.snapshotDate <= since)[0]
@@ -71,6 +84,7 @@ router.get("/overview", async (req, res, next) => {
       accountReach28: accounts.reduce((s, m) => s + (m.reachLast30 || 0), 0),
       accountMetrics,
       followerChange,
+      connectedPlatforms,
       syncStatuses: Object.fromEntries(syncRows.map((s) => [s.platform, syncStatusView(s)])),
     });
   } catch (err) {

@@ -3,6 +3,7 @@ import axios from "axios";
 import prisma from "../../lib/prisma.js";
 import { encrypt, decrypt } from "../../lib/encryption.js";
 import { requireOrgRole } from "../../middleware/auth.js";
+import { enqueueOrgAnalyticsSync } from "../../workers/analyticsWorker.js";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -90,6 +91,8 @@ publicGoogleRouter.get("/callback", async (req, res) => {
       },
     });
 
+    // Fresh connection: read its stats right away so Analytics is current without a manual sync
+    enqueueOrgAnalyticsSync(orgId).catch((e) => console.error("[analytics] post-connect sync failed:", e.message));
     return res.redirect(`${CLIENT_URL}/settings/platforms?google_connected=1`);
   } catch (err) {
     console.error("[Google callback]", err?.response?.data || err.message);

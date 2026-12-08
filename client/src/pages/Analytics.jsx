@@ -230,6 +230,9 @@ function AccountCards({ overview, loading }) {
                 <span className="h-2.5 w-2.5 rounded-full" style={{ background: PLATFORM_COLORS[plat] }} />
                 <span className="text-[13px] font-semibold text-gray-800">{PLATFORM_NAMES[plat] ?? plat}</span>
               </div>
+              {overview.syncStatuses?.[plat]?.status === "unsupported" ? (
+                <p className="text-[12px] text-gray-400">{overview.syncStatuses[plat].errorMessage || "Stats for this platform aren't available yet."}</p>
+              ) : (<>
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <p className="text-[18px] font-bold text-gray-900 leading-none">{fmt(m.followers)}</p>
@@ -250,6 +253,7 @@ function AccountCards({ overview, loading }) {
                 </div>
               </div>
               <p className="text-[10px] text-gray-300 mt-3">Updated {new Date(m.fetchedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</p>
+              </>)}
             </div>
           );
         })}

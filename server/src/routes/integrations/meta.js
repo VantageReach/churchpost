@@ -3,6 +3,7 @@ import axios from "axios";
 import prisma from "../../lib/prisma.js";
 import { encrypt, decrypt } from "../../lib/encryption.js";
 import { requireOrgRole } from "../../middleware/auth.js";
+import { enqueueOrgAnalyticsSync } from "../../workers/analyticsWorker.js";
 
 const FB_VERSION = "v21.0";
 const FB_BASE = `https://graph.facebook.com/${FB_VERSION}`;
@@ -142,6 +143,8 @@ publicMetaRouter.get("/callback", async (req, res) => {
       // Instagram not linked — non-fatal, Facebook still connected
     }
 
+    // Fresh connection: read its stats right away so Analytics is current without a manual sync
+    enqueueOrgAnalyticsSync(orgId).catch((e) => console.error("[analytics] post-connect sync failed:", e.message));
     return res.redirect(`${CLIENT_URL}/settings/platforms?meta_connected=1`);
   } catch (err) {
     console.error("[Meta callback]", err?.response?.data || err.message);

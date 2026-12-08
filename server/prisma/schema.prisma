@@ -354,6 +354,7 @@ model OrgSettings {
   logoIconUrl                String?
   logoDarkUrl                String?
   brandFontFamily            String       @default("Inter")
+  designInstructions         String?
   nationalCalendarHolidays   Boolean      @default(true)
   nationalCalendarAwareness  Boolean      @default(true)
   nationalCalendarLiturgical Boolean      @default(true)

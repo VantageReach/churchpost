@@ -173,6 +173,7 @@ export default function BrandingPanel() {
         brandPrimaryColor: saved.brandPrimaryColor ?? "#6366f1",
         brandSecondaryColor: saved.brandSecondaryColor ?? "#8b5cf6",
         brandFontFamily: saved.brandFontFamily ?? "Sora",
+        designInstructions: saved.designInstructions ?? "",
       });
     }
   }, [saved, form]);
@@ -315,6 +316,23 @@ export default function BrandingPanel() {
             <p className="text-[11px] text-gray-400">
               PNG or SVG recommended. Max 5 MB. Icon logo shows in the sidebar.
             </p>
+          </div>
+
+          {/* Design instructions for the AI graphic maker */}
+          <div className="space-y-1.5">
+            <h3 className="text-[11px] font-bold uppercase tracking-[0.1em] text-gray-400">Design Instructions</h3>
+            <p className="text-[12px] text-gray-500">
+              How AI-made graphics should look for your church. Your name, colors, font and logo are already used
+              automatically. Describe your style here in plain words.
+            </p>
+            <textarea
+              value={form.designInstructions}
+              onChange={(e) => setField("designInstructions", e.target.value)}
+              maxLength={2000}
+              rows={5}
+              placeholder="e.g. Clean and modern. Lots of white space. Real photos of people over illustrations. Headlines in all caps. Never use brush strokes, light rays or script fonts."
+              className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-[13px] text-gray-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 transition-all resize-y placeholder-gray-400"
+            />
           </div>
         </div>
 

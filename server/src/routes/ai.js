@@ -5,6 +5,7 @@ import { requireOrgRole } from "../middleware/auth.js";
 import prisma from "../lib/prisma.js";
 import { getUpcomingEntries } from "../lib/nationalCalendar.js";
 import { redisConnection } from "../lib/redis.js";
+import { buildGraphicPrompt, overlayLogo, GRAPHIC_STYLES } from "../lib/graphicDesign.js";
 
 const router = Router();
 
@@ -341,7 +342,8 @@ router.post("/generate-image", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req
       return res.status(503).json({ error: "GEMINI_API_KEY is not configured. Add it to your Railway environment variables." });
     }
 
-    const enhancedPrompt = `${prompt.trim()}. High quality, visually striking image suitable for a Christian church social media post. Uplifting, professional aesthetic.`;
+    const settings = await prisma.orgSettings.findUnique({ where: { organizationId: req.org.id } });
+    const enhancedPrompt = buildGraphicPrompt({ orgName: req.org.name, settings, prompt, forBackground: true });
 
     const geminiRes = await axios.post(
       `https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-fast-generate-001:predict?key=${process.env.GEMINI_API_KEY}`,
@@ -370,16 +372,20 @@ router.post("/generate-image", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req
 });
 
 // POST /api/ai/generate-graphic — full designed graphic via OpenAI image generation
-// Tries gpt-image-1 first (best quality), falls back to dall-e-3 if unavailable
+// Prompt = shared design rules + the church's brand + its Design instructions (lib/graphicDesign.js).
+// Tries the newest gpt-image model first and falls back down the chain.
 router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res, next) => {
   try {
-    const { prompt } = req.body;
+    const { prompt, style } = req.body;
     if (!prompt?.trim()) return res.status(400).json({ error: "prompt is required" });
+    if (style && !GRAPHIC_STYLES[style]) return res.status(400).json({ error: "Unknown style" });
     if (!process.env.OPENAI_API_KEY) {
       return res.status(503).json({ error: "OPENAI_API_KEY is not configured on the server." });
     }
 
-    const enhancedPrompt = `A professional social media graphic for a Christian church. ${prompt.trim()}. Design it as a complete poster or flyer with bold typography, clear text hierarchy, decorative layout elements, and a polished look ready to post on Instagram or Facebook. Uplifting, warm aesthetic. Not a photograph — a designed graphic.`;
+    const settings = await prisma.orgSettings.findUnique({ where: { organizationId: req.org.id } });
+    const hasLogo = !!(settings?.logoFullUrl || settings?.logoIconUrl || settings?.logoDarkUrl);
+    const enhancedPrompt = buildGraphicPrompt({ orgName: req.org.name, settings, prompt, style, withLogo: hasLogo });
 
     const openaiHeaders = {
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
@@ -430,7 +436,17 @@ router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (r
     }
 
     console.log(`[AI Graphic] Generated with ${usedModel}`);
-    res.json({ url: `data:image/png;base64,${b64}` });
+
+    let image = Buffer.from(b64, "base64");
+    if (hasLogo) {
+      try {
+        image = await overlayLogo(image, settings);
+      } catch (logoErr) {
+        // A missing or unreadable logo shouldn't cost them the graphic
+        console.warn("[AI Graphic] Logo overlay failed:", logoErr.message);
+      }
+    }
+    res.json({ url: `data:image/png;base64,${image.toString("base64")}` });
   } catch (err) {
     const openaiErr = err?.response?.data?.error;
     const detail = openaiErr?.message || err.message;

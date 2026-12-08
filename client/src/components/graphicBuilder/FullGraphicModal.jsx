@@ -4,16 +4,25 @@ import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
 
 const EXAMPLES = [
-  "Sunday service announcement, modern and bold",
-  "Church family dinner this Sunday at 5pm, warm and inviting",
-  "Easter celebration graphic, sunrise and cross, gold tones",
-  "Youth night event, energetic and vibrant",
-  "Prayer & fasting week, peaceful and reverent",
+  "Sunday service — 10:30am — Everyone welcome",
+  "Church family dinner this Sunday at 5pm in the fellowship hall",
+  "Easter Sunday services at 9am and 11am",
+  "Youth night — Wednesday 7pm",
+  "Week of prayer and fasting, Jan 5–11",
+];
+
+// Keys must match GRAPHIC_STYLES in server/src/lib/graphicDesign.js
+const STYLES = [
+  { key: "modern", label: "Modern" },
+  { key: "minimal", label: "Minimal" },
+  { key: "photo", label: "Photo" },
+  { key: "bold", label: "Bold type" },
 ];
 
 export default function FullGraphicModal({ open, onClose, onUse }) {
   const { getToken } = useAuth();
   const [prompt, setPrompt] = useState("");
+  const [style, setStyle] = useState("modern");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState(null);
   const [resultUrl, setResultUrl] = useState(null);
@@ -24,7 +33,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
     setError(null);
     try {
       const token = await getToken();
-      const { data } = await api.post("/ai/generate-graphic", { prompt }, {
+      const { data } = await api.post("/ai/generate-graphic", { prompt, style }, {
         headers: { Authorization: `Bearer ${token}` },
       });
       setResultUrl(data.url);
@@ -96,7 +105,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder='Describe what you want... e.g. "Church Family Dinner this Sunday at 5pm, warm and inviting, dark green and gold"'
+                placeholder='What is it for? Include the exact words to show, e.g. "Church Family Dinner — this Sunday at 5pm — fellowship hall"'
                 rows={4}
                 className="w-full text-[13px] rounded-xl border border-gray-200 px-3.5 py-3 resize-none outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100 transition-all placeholder-gray-400"
                 autoFocus
@@ -104,6 +113,25 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
                   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate();
                 }}
               />
+
+              {/* Style picker */}
+              <div className="mt-3 flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-gray-500 mr-1">Style</span>
+                {STYLES.map((s) => (
+                  <button
+                    key={s.key}
+                    onClick={() => setStyle(s.key)}
+                    className={
+                      "px-3 py-1 rounded-full text-[11px] font-medium border transition-colors " +
+                      (style === s.key
+                        ? "bg-violet-600 border-violet-600 text-white"
+                        : "bg-white border-gray-200 text-gray-600 hover:border-violet-300")
+                    }
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
 
               {/* Example chips */}
               <div className="mt-2.5 flex flex-wrap gap-1.5">

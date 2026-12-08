@@ -131,7 +131,8 @@ export async function overlayLogo(imageBuffer, settings) {
 }
 
 // Edit an existing graphic: change only what was asked and keep the rest of the design.
-export function buildRefinePrompt({ orgName, settings, instruction, withLogo }) {
+// logo: "place" (we add the real logo afterwards), "keep" (the image already has it) or "none"
+export function buildRefinePrompt({ orgName, settings, instruction, logo = "none" }) {
   const name = orgName?.trim();
   const parts = [
     "Edit this social media graphic. Make ONLY the change requested below and keep everything else as it is: the same layout, colors, photo, typefaces and wording, unless the change asks otherwise.",
@@ -142,8 +143,10 @@ export function buildRefinePrompt({ orgName, settings, instruction, withLogo }) 
   if (settings?.designInstructions?.trim()) {
     parts.push(`THIS CHURCH'S OWN DESIGN INSTRUCTIONS:\n${settings.designInstructions.trim()}`);
   }
-  parts.push(withLogo
-    ? "Keep the bottom-right corner (about a fifth of the width) plain and empty — the church's real logo is placed there afterwards. Do not draw any logo yourself."
-    : "Do not draw any logo, emblem or watermark.");
+  parts.push({
+    place: "Keep the bottom-right corner (about a fifth of the width) plain and empty — the church's real logo is placed there afterwards. Do not draw any logo yourself.",
+    keep: "The design already shows the church's real logo. Keep that logo exactly as it is — same artwork, size and position — and do not add any other logo, emblem or watermark.",
+    none: "Do not draw any logo, emblem or watermark.",
+  }[logo] ?? "Do not draw any logo, emblem or watermark.");
   return parts.join("\n\n");
 }

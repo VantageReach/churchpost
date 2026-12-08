@@ -2,48 +2,71 @@ import { useState, useEffect, useRef } from "react";
 import { fabric } from "fabric";
 import {
   Search, Loader2, Sparkles, Upload, Eye, EyeOff, Lock, Unlock, GripVertical,
-  Type, Image as ImageIcon, Square, Circle, Triangle, Minus, Shapes, X,
+  Type, Image as ImageIcon, Square, Circle, Triangle, Minus, Shapes, X, Plus, Copy, Trash2,
 } from "lucide-react";
 import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
 import { cn } from "../../lib/utils.js";
-import { PLATFORM_SIZES, TEMPLATE_META, GRADIENT_DIRECTIONS } from "./constants.js";
-import { applyTemplate } from "./templates.js";
+import { PLATFORM_SIZES, GRADIENT_DIRECTIONS } from "./constants.js";
+import { applyTemplate, TEMPLATES, TEMPLATE_CATEGORIES } from "./templates.js";
 import { SectionHead, Swatches, ColorPicker } from "./ui.jsx";
 import { objectLabel, isTextObj, setLocked, isLightColor } from "./fabricHelpers.js";
 
 // ── Templates: real previews drawn in the church's brand ────────────────────
+const thumbCache = new Map(); // `${brand}|${size}|${key}` → data URL, kept while the app is open
+
 export function TemplatesPanel({ brand, sizeKey, current, onPick, fontReady }) {
   const [thumbs, setThumbs] = useState({});
-  const brandKey = `${brand.primaryColor}|${brand.secondaryColor}|${brand.fontFamily}`;
+  const [category, setCategory] = useState("All");
+  const brandKey = `${brand.primaryColor}|${brand.secondaryColor}|${brand.fontFamily}|${brand.logoUrl ?? ""}|${brand.logoDarkUrl ?? ""}|${brand.orgName ?? ""}`;
 
   useEffect(() => {
     if (!fontReady) return;
     let cancelled = false;
     const size = PLATFORM_SIZES[sizeKey];
-    const out = {};
-    for (const tpl of TEMPLATE_META) {
-      const sc = new fabric.StaticCanvas(null, { width: size.displayW, height: size.displayH, enableRetinaScaling: false });
-      // No logo in previews (it loads asynchronously); drop the "LOGO" hint too
-      applyTemplate(tpl.key, { ...brand, logoUrl: null }, sc, size);
-      sc.getObjects().filter((o) => o.id === "logo").forEach((o) => sc.remove(o));
-      if (tpl.key === "blank") {
-        sc.add(new fabric.Text("Blank", { left: size.displayW / 2, top: size.displayH / 2, originX: "center", originY: "center", fontSize: size.displayW * 0.07, fill: "rgba(0,0,0,0.25)", fontFamily: brand.fontFamily }));
+    const cacheKey = (key) => `${brandKey}|${sizeKey}|${key}`;
+    const ready = {};
+    TEMPLATES.forEach((t) => { if (thumbCache.has(cacheKey(t.key))) ready[t.key] = thumbCache.get(cacheKey(t.key)); });
+    setThumbs(ready);
+    (async () => {
+      for (const tpl of TEMPLATES) {
+        if (cancelled) return;
+        if (ready[tpl.key]) continue;
+        const sc = new fabric.StaticCanvas(null, { width: size.displayW, height: size.displayH, enableRetinaScaling: false });
+        try {
+          await applyTemplate(tpl.key, brand, sc, size);
+          if (tpl.key === "blank") {
+            sc.add(new fabric.Text("Blank", { left: size.displayW / 2, top: size.displayH / 2, originX: "center", originY: "center", fontSize: Math.min(size.displayW, size.displayH) * 0.08, fill: "rgba(0,0,0,0.22)", fontFamily: brand.fontFamily }));
+          }
+          sc.renderAll();
+          const url = sc.toDataURL({ format: "jpeg", quality: 0.85, multiplier: 300 / size.displayW });
+          thumbCache.set(cacheKey(tpl.key), url);
+          if (!cancelled) setThumbs((t) => ({ ...t, [tpl.key]: url }));
+        } catch { /* a preview that can't draw just stays gray */ }
+        sc.dispose();
+        await new Promise((r) => setTimeout(r, 0)); // let the page breathe between previews
       }
-      sc.renderAll();
-      out[tpl.key] = sc.toDataURL({ format: "png", multiplier: 280 / size.displayW });
-      sc.dispose();
-    }
-    if (!cancelled) setThumbs(out);
+    })();
     return () => { cancelled = true; };
   }, [brandKey, sizeKey, fontReady]); // eslint-disable-line
 
   const size = PLATFORM_SIZES[sizeKey];
+  const cats = ["All", ...TEMPLATE_CATEGORIES.filter((c) => c !== "Start fresh")];
+  const shown = category === "All" ? TEMPLATES : TEMPLATES.filter((t) => t.category === category || t.key === "blank");
   return (
     <div>
       <SectionHead>Templates in your brand</SectionHead>
+      <div className="flex gap-1.5 overflow-x-auto pb-2 -mx-1 px-1 mb-1" style={{ scrollbarWidth: "none" }}>
+        {cats.map((c) => (
+          <button key={c} type="button" onClick={() => setCategory(c)}
+            className={cn("px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors",
+              category === c ? "bg-gray-900 text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200")}>
+            {c}
+          </button>
+        ))}
+      </div>
       <div className="grid grid-cols-2 gap-2.5">
-        {TEMPLATE_META.map((tpl) => (
+        {shown.map((tpl) => (
           <button key={tpl.key} type="button" onClick={() => onPick(tpl.key)} className="text-left group">
             <div
               className={cn(
@@ -60,6 +83,98 @@ export function TemplatesPanel({ brand, sizeKey, current, onPick, fontReady }) {
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+// ── My designs: everything the team has made, autosaved ─────────────────────
+function timeAgo(iso) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} hr ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)} day${s < 172800 ? "" : "s"} ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function DesignsPanel({ currentId, refreshKey, onOpen, onNew, onDeleted }) {
+  const { getToken } = useAuth();
+  const [designs, setDesigns] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);
+
+  async function auth() { return { headers: { Authorization: `Bearer ${await getToken()}` } }; }
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await api.get("/designs", await auth());
+        if (!cancelled) { setDesigns(data.designs ?? []); setError(null); }
+      } catch {
+        if (!cancelled) setError("Couldn't load your designs.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [refreshKey]); // eslint-disable-line
+
+  async function remove(d) {
+    if (!window.confirm(`Delete "${d.name}"? This can't be undone.`)) return;
+    setBusy(d.id);
+    try {
+      await api.delete(`/designs/${d.id}`, await auth());
+      setDesigns((list) => list.filter((x) => x.id !== d.id));
+      onDeleted?.(d.id);
+    } catch { window.alert("Couldn't delete that design."); }
+    setBusy(null);
+  }
+
+  async function duplicate(d) {
+    setBusy(d.id);
+    try {
+      const { data } = await api.post(`/designs/${d.id}/duplicate`, {}, await auth());
+      setDesigns((list) => [data.design, ...list]);
+    } catch { window.alert("Couldn't copy that design."); }
+    setBusy(null);
+  }
+
+  return (
+    <div>
+      <button type="button" onClick={onNew}
+        className="w-full mb-4 py-2.5 rounded-xl border-2 border-dashed border-gray-200 text-[12px] font-medium text-gray-600 hover:border-gray-400 flex items-center justify-center gap-2">
+        <Plus className="h-4 w-4" /> New design
+      </button>
+      <SectionHead>Your church's designs</SectionHead>
+      <p className="text-[11px] text-gray-400 -mt-1 mb-3">Designs save automatically as you work. Everyone on your team can open them.</p>
+      {error && <p className="text-[12px] text-red-500">{error}</p>}
+      {!designs && !error && <div className="grid grid-cols-2 gap-2.5">{[0, 1, 2, 3].map((i) => <div key={i} className="aspect-square rounded-lg bg-gray-100 animate-pulse" />)}</div>}
+      {designs?.length === 0 && <p className="text-[12px] text-gray-500 py-6 text-center">No saved designs yet. Start from a template and your work will appear here.</p>}
+      {designs?.length > 0 && (
+        <div className="grid grid-cols-2 gap-2.5">
+          {designs.map((d) => {
+            const size = PLATFORM_SIZES[d.sizeKey] ?? PLATFORM_SIZES.square;
+            return (
+              <div key={d.id} className={cn("group relative", busy === d.id && "opacity-50 pointer-events-none")}>
+                <button type="button" onClick={() => onOpen(d.id)} className="block w-full text-left">
+                  <div className={cn("rounded-lg overflow-hidden border-2 bg-gray-100 flex items-center justify-center transition-all",
+                    d.id === currentId ? "border-gray-900" : "border-transparent group-hover:border-gray-300")}
+                    style={{ aspectRatio: "1 / 1" }}>
+                    {d.thumbnail
+                      ? <img src={d.thumbnail} alt="" className="max-w-full max-h-full object-contain" style={{ aspectRatio: `${size.displayW} / ${size.displayH}` }} />
+                      : <ImageIcon className="h-5 w-5 text-gray-300" />}
+                  </div>
+                  <p className="text-[11px] font-medium text-gray-800 mt-1 truncate">{d.name}</p>
+                  <p className="text-[10px] text-gray-400 truncate">{size.shortLabel} · {timeAgo(d.updatedAt)}</p>
+                </button>
+                <div className="absolute top-1 right-1 flex gap-1 opacity-100 lg:opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button type="button" onClick={() => duplicate(d)} title="Make a copy" className="h-6 w-6 rounded-md bg-white/95 shadow flex items-center justify-center text-gray-600 hover:text-gray-900"><Copy className="h-3 w-3" /></button>
+                  <button type="button" onClick={() => remove(d)} title="Delete" className="h-6 w-6 rounded-md bg-white/95 shadow flex items-center justify-center text-gray-600 hover:text-red-600"><Trash2 className="h-3 w-3" /></button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

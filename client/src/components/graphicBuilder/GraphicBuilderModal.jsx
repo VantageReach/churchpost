@@ -1,25 +1,28 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { fabric } from "fabric";
 import {
-  X, Undo2, Redo2, Download, RotateCcw, Sparkles, ChevronDown,
-  LayoutTemplate, Type, Image as ImageIcon, Shapes, Palette, Layers,
+  X, Undo2, Redo2, Download, RotateCcw, Sparkles, ChevronDown, Wand2, Check, Loader2, CloudOff,
+  LayoutTemplate, Type, Image as ImageIcon, Shapes, Palette, Layers, FolderOpen,
 } from "lucide-react";
 import { useOrgSettings } from "../../hooks/useOrgSettings.js";
 import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
 import { cn } from "../../lib/utils.js";
 import { PLATFORM_SIZES, FONT_OPTIONS, GRADIENT_DIRECTIONS } from "./constants.js";
-import { applyTemplate, proxyLogoUrl } from "./templates.js";
+import { applyTemplate, proxyLogoUrl, TEMPLATE_FONTS } from "./templates.js";
 import {
   CUSTOM_PROPS, loadGoogleFont, isTextObj, cloneObject, setLocked, attachSnapping, isLightColor, relayoutTextWhenFontsLoad,
+  resizeDesign,
 } from "./fabricHelpers.js";
+import FullGraphicModal from "./FullGraphicModal.jsx";
 import { Popover, ToolButton } from "./ui.jsx";
 import ContextToolbar from "./ContextToolbar.jsx";
 import {
-  TemplatesPanel, TextPanel, PhotosPanel, ElementsPanel, BackgroundPanel, LayersPanel, readBackground,
+  TemplatesPanel, TextPanel, PhotosPanel, ElementsPanel, BackgroundPanel, LayersPanel, DesignsPanel, readBackground,
 } from "./panels.jsx";
 
 const TOOLS = [
+  { key: "designs", label: "Designs", Icon: FolderOpen },
   { key: "templates", label: "Templates", Icon: LayoutTemplate },
   { key: "text", label: "Text", Icon: Type },
   { key: "photos", label: "Photos", Icon: ImageIcon },
@@ -35,6 +38,29 @@ const TEXT_PRESETS = {
   quote: { size: 0.06, fontWeight: "normal", fontStyle: "italic", text: "“Add a quote”" },
   label: { size: 0.032, fontWeight: "600", charSpacing: 300, text: "ADD A SMALL LABEL" },
 };
+
+// After loading saved JSON: Fabric doesn't save lock or selectable flags, so put them back
+function rehydrate(canvas) {
+  canvas.getObjects().forEach((o) => {
+    if (o.customType === "decoration") o.set({ selectable: false, evented: false });
+    if (o.userLocked) setLocked(o, true);
+  });
+}
+
+function fontsIn(json) {
+  const out = new Set();
+  const walk = (objs) => (objs || []).forEach((o) => { if (o.fontFamily) out.add(o.fontFamily); if (o.objects) walk(o.objects); });
+  walk(json?.objects);
+  return [...out];
+}
+
+// A name for a design nobody has named yet: its main text
+function autoName(canvas) {
+  const texts = canvas.getObjects().filter(isTextObj);
+  const main = texts.find((o) => o.id === "primary-text") ?? [...texts].sort((a, b) => b.fontSize - a.fontSize)[0];
+  const t = (main?.text || "").replace(/\s+/g, " ").trim();
+  return t ? (t.length > 48 ? `${t.slice(0, 48)}…` : t) : "Untitled design";
+}
 
 function absoluteLogoUrl(url) {
   if (!url) return url;
@@ -58,6 +84,13 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   const [aiBgError, setAiBgError] = useState(null);
   const [scale, setScale] = useState(1);
   const [fontReady, setFontReady] = useState(false);
+  const [designId, setDesignId] = useState(null);
+  const [designName, setDesignName] = useState("");
+  const [saveStatus, setSaveStatus] = useState("idle"); // idle | unsaved | saving | saved | error
+  const [designsRefresh, setDesignsRefresh] = useState(0);
+  const [polish, setPolish] = useState(null); // { image, aspect } while "Polish with AI" is open
+  const [preparingPolish, setPreparingPolish] = useState(false);
+  const [resizeCopy, setResizeCopy] = useState(true);
 
   const canvasElRef = useRef(null);
   const fabricRef = useRef(null);
@@ -68,6 +101,16 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   const clipboardRef = useRef(null);
   const scaleRef = useRef(1);
   const brandRef = useRef(null);
+  const designIdRef = useRef(null);
+  const restoringRef = useRef(false); // loading saved JSON: its "object added" events aren't edits
+  const nameRef = useRef(""); // what the user typed as the name ("" = name it from the text)
+  const templateKeyRef = useRef(templateKey);
+  const unsavedRef = useRef(false);
+  const saveTimerRef = useRef(null);
+  const savingRef = useRef(null);
+  const saveAgainRef = useRef(false);
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
 
   const bump = useCallback(() => setTick((t) => t + 1), []);
 
@@ -76,6 +119,8 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     secondaryColor: settings?.brandSecondaryColor ?? "#818cf8",
     fontFamily: settings?.brandFontFamily ?? "Sora",
     logoUrl: settings?.logoFullUrl || settings?.logoIconUrl,
+    logoDarkUrl: settings?.logoDarkUrl,
+    orgName: settings?.orgName,
   };
   brandRef.current = brand;
   const brandColors = [...new Set([brand.primaryColor, brand.secondaryColor, "#ffffff", "#111111"])];
@@ -89,14 +134,15 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   // ── History ────────────────────────────────────────────────────────────────
   function saveHistory() {
     const canvas = fabricRef.current;
-    if (!canvas) return;
-    const state = JSON.stringify(canvas.toJSON(CUSTOM_PROPS));
+    if (!canvas || restoringRef.current) return;
+    const state = JSON.stringify({ size: canvas.__sizeKey, json: canvas.toJSON(CUSTOM_PROPS) });
     const h = historyRef.current;
     if (h.states[h.index] === state) return;
     h.states = [...h.states.slice(0, h.index + 1), state].slice(-60);
     h.index = h.states.length - 1;
     setCanUndo(h.index > 0);
     setCanRedo(false);
+    if (dirtyRef.current) scheduleAutosave();
   }
 
   // Edits come in bursts (sliders, typing) — one undo step per burst
@@ -113,8 +159,21 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     if (!canvas || index < 0 || index >= h.states.length) return;
     h.index = index;
     dirtyRef.current = true;
-    canvas.loadFromJSON(h.states[index], () => {
+    const { size, json } = JSON.parse(h.states[index]);
+    if (size && size !== canvas.__sizeKey) {
+      const sz = PLATFORM_SIZES[size];
+      canvas.setWidth(sz.displayW);
+      canvas.setHeight(sz.displayH);
+      canvas.__sizeKey = size;
+      setSizeKey(size);
+      fitCanvas();
+    }
+    restoringRef.current = true;
+    canvas.loadFromJSON(json, () => {
+      restoringRef.current = false;
+      rehydrate(canvas);
       canvas.renderAll();
+      scheduleAutosave();
       setCanUndo(index > 0);
       setCanRedo(index < h.states.length - 1);
       setSelectedObj(null);
@@ -123,6 +182,130 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   }
   const undo = () => restore(historyRef.current.index - 1);
   const redo = () => restore(historyRef.current.index + 1);
+
+  // ── Autosave ─────────────────────────────────────────────────────────────────
+  // Every change is saved to "My designs" a moment after it's made.
+  function scheduleAutosave() {
+    unsavedRef.current = true;
+    setSaveStatus((st) => (st === "saving" ? st : "unsaved"));
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => saveNow(), 1500);
+  }
+
+  function designPayload(canvas) {
+    const size = PLATFORM_SIZES[canvas.__sizeKey];
+    let thumbnail = null;
+    try {
+      thumbnail = canvas.toDataURL({ format: "jpeg", quality: 0.7, multiplier: 260 / Math.max(size.displayW, size.displayH) });
+    } catch { /* a photo from a site without CORS taints the canvas; save without a preview */ }
+    return {
+      name: nameRef.current.trim() || autoName(canvas),
+      sizeKey: canvas.__sizeKey,
+      templateKey: templateKeyRef.current,
+      data: { v: 1, json: canvas.toJSON(CUSTOM_PROPS) },
+      thumbnail,
+    };
+  }
+
+  async function saveNow() {
+    clearTimeout(saveTimerRef.current);
+    const canvas = fabricRef.current;
+    if (!canvas || !unsavedRef.current) return savingRef.current;
+    if (savingRef.current) { saveAgainRef.current = true; return savingRef.current; }
+    unsavedRef.current = false;
+    const payload = designPayload(canvas);
+    if (!nameRef.current.trim()) setDesignName(payload.name);
+    setSaveStatus("saving");
+    savingRef.current = (async () => {
+      try {
+        const cfg = { headers: { Authorization: `Bearer ${await getTokenRef.current()}` } };
+        if (designIdRef.current) {
+          await api.put(`/designs/${designIdRef.current}`, payload, cfg);
+        } else {
+          const { data } = await api.post("/designs", payload, cfg);
+          designIdRef.current = data.design.id;
+          setDesignId(data.design.id);
+        }
+        setSaveStatus(unsavedRef.current ? "unsaved" : "saved");
+        setDesignsRefresh((n) => n + 1);
+      } catch (err) {
+        console.error("[Graphic Builder] Save failed:", err?.response?.data?.error || err.message);
+        unsavedRef.current = true;
+        setSaveStatus("error");
+      } finally {
+        savingRef.current = null;
+        if (saveAgainRef.current) { saveAgainRef.current = false; saveNow(); }
+      }
+    })();
+    return savingRef.current;
+  }
+
+  // Start a fresh, not-yet-saved design (the last one stays in My designs)
+  function detachDesign() {
+    designIdRef.current = null;
+    setDesignId(null);
+    nameRef.current = "";
+    setDesignName("");
+    unsavedRef.current = false;
+    setSaveStatus("idle");
+  }
+
+  function renameDesign(name) {
+    nameRef.current = name;
+    setDesignName(name);
+    if (designIdRef.current || dirtyRef.current) scheduleAutosave();
+  }
+
+  async function openDesign(id) {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    await saveNow();
+    try {
+      const token = await getToken();
+      const { data } = await api.get(`/designs/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+      const d = data.design;
+      const json = d.data?.json ?? d.data;
+      await Promise.all(fontsIn(json).map(loadGoogleFont));
+      const size = PLATFORM_SIZES[d.sizeKey] ?? PLATFORM_SIZES.square;
+      canvas.discardActiveObject();
+      canvas.setWidth(size.displayW);
+      canvas.setHeight(size.displayH);
+      canvas.__sizeKey = size.key;
+      setSizeKey(size.key);
+      restoringRef.current = true;
+      await new Promise((resolve) => canvas.loadFromJSON(json, resolve)).finally(() => { restoringRef.current = false; });
+      rehydrate(canvas);
+      canvas.renderAll();
+      fitCanvas();
+      designIdRef.current = d.id;
+      setDesignId(d.id);
+      nameRef.current = d.name;
+      setDesignName(d.name);
+      templateKeyRef.current = d.templateKey;
+      if (d.templateKey) setTemplateKey(d.templateKey);
+      unsavedRef.current = false;
+      setSaveStatus("saved");
+      dirtyRef.current = false;
+      historyRef.current = { states: [], index: -1 };
+      saveHistory();
+      setSelectedObj(null);
+      if (window.innerWidth < 1024) setPanelOpen(false);
+      bump();
+    } catch (err) {
+      window.alert("Couldn't open that design.");
+    }
+  }
+
+  async function newDesign() {
+    await saveNow();
+    detachDesign();
+    setTool("templates");
+    renderTemplate(templateKeyRef.current || "blank", sizeKey);
+  }
+
+  function onDesignDeleted(id) {
+    if (id === designIdRef.current) detachDesign();
+  }
 
   // ── Canvas size on screen ────────────────────────────────────────────────────
   // The design is laid out at the size's display dimensions; only the on-screen size changes,
@@ -151,11 +334,13 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   async function renderTemplate(key, sKey) {
     const canvas = fabricRef.current;
     if (!canvas) return;
-    await loadGoogleFont(brandRef.current.fontFamily);
+    await Promise.all([brandRef.current.fontFamily, ...TEMPLATE_FONTS].map(loadGoogleFont));
     setFontReady(true);
     if (fabricRef.current !== canvas) return; // closed while the font loaded
     canvas.__sizeKey = sKey;
-    applyTemplate(key, brandRef.current, canvas, PLATFORM_SIZES[sKey]);
+    templateKeyRef.current = key;
+    await applyTemplate(key, brandRef.current, canvas, PLATFORM_SIZES[sKey]);
+    if (fabricRef.current !== canvas) return;
     fitCanvas();
     setSelectedObj(null);
     dirtyRef.current = false;
@@ -177,6 +362,8 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     });
     fabricRef.current = canvas;
     canvas.__sizeKey = sizeKey;
+    detachDesign();
+    clearTimeout(saveTimerRef.current);
 
     // Canva-like selection handles
     fabric.Object.prototype.set({
@@ -208,7 +395,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
   // Brand settings can arrive after the builder opens — redraw with them if nothing's been changed yet
   const brandKey = `${brand.primaryColor}|${brand.secondaryColor}|${brand.fontFamily}|${brand.logoUrl ?? ""}`;
   useEffect(() => {
-    if (fabricRef.current && !dirtyRef.current) renderTemplate(templateKey, sizeKey);
+    if (fabricRef.current && !dirtyRef.current && !designIdRef.current) renderTemplate(templateKey, sizeKey);
   }, [brandKey]); // eslint-disable-line
 
   // ── Keyboard shortcuts ───────────────────────────────────────────────────────
@@ -406,10 +593,28 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     }, { crossOrigin: "anonymous" });
   }
 
+  // Uploaded and AI-made images only exist in this browser — store them so a saved design can reload them
+  async function persistImage(url) {
+    if (!/^(blob:|data:)/.test(url)) return url;
+    try {
+      const blob = await (await fetch(url)).blob();
+      const form = new FormData();
+      form.append("file", new File([blob], `image.${(blob.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type: blob.type || "image/png" }));
+      const token = await getToken();
+      const { data } = await api.post("/designs/assets", form, { headers: { Authorization: `Bearer ${token}` } });
+      return proxyLogoUrl(data.url);
+    } catch (err) {
+      console.warn("[Graphic Builder] Couldn't store image, using it locally:", err.message);
+      return url;
+    }
+  }
+
   // Photos fill the background like CSS "cover", or drop in as a movable element
-  function applyPhoto(url, mode) {
+  async function applyPhoto(rawUrl, mode) {
     const canvas = fabricRef.current;
     if (!canvas) return;
+    const url = await persistImage(rawUrl);
+    if (fabricRef.current !== canvas) return;
     fabric.Image.fromURL(url, (img) => {
       if (!img || !img.width || !fabricRef.current) return;
       const w = canvas.getWidth(), h = canvas.getHeight();
@@ -484,18 +689,44 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     return !dirtyRef.current || window.confirm(message);
   }
 
-  function changeTemplate(key) {
-    if (!confirmReplace("Switch templates? This replaces your current design.")) return;
+  // A new template starts a new design; the one being edited is already saved in My designs
+  async function changeTemplate(key) {
+    if (saveStatus === "error" && !window.confirm("Your last changes couldn't be saved. Switch templates anyway?")) return;
+    if (dirtyRef.current || designIdRef.current) { await saveNow(); detachDesign(); }
     setTemplateKey(key);
     renderTemplate(key, sizeKey);
     if (window.innerWidth < 1024) setPanelOpen(false);
   }
 
-  function changeSize(key) {
-    if (key === sizeKey) return;
-    if (!confirmReplace("Change the size? The template will be laid out again and your edits will be lost.")) return;
+  // Smart resize: lay the design out again for the new size instead of starting over
+  async function changeSize(key) {
+    const canvas = fabricRef.current;
+    if (!canvas || key === canvas.__sizeKey) return;
+    if (!dirtyRef.current) { // untouched template: just draw it at the new size
+      if (designIdRef.current && resizeCopy) { await saveNow(); detachDesign(); }
+      setSizeKey(key);
+      renderTemplate(templateKeyRef.current || templateKey, key);
+      return;
+    }
+    if (designIdRef.current && resizeCopy) {
+      // Keep the original; the resized one becomes a new design
+      await saveNow();
+      const base = nameRef.current.trim() || autoName(canvas);
+      detachDesign();
+      nameRef.current = `${base} (${PLATFORM_SIZES[key].shortLabel})`;
+      setDesignName(nameRef.current);
+    }
+    const from = PLATFORM_SIZES[canvas.__sizeKey], to = PLATFORM_SIZES[key];
+    resizeDesign(canvas, { w: from.displayW, h: from.displayH }, { w: to.displayW, h: to.displayH });
+    canvas.__sizeKey = key;
     setSizeKey(key);
-    renderTemplate(templateKey, key);
+    setSelectedObj(null);
+    fitCanvas();
+    dirtyRef.current = true;
+    // A resized copy starts its own undo history (the original is kept as it was)
+    if (!designIdRef.current) historyRef.current = { states: [], index: -1 };
+    saveHistory();
+    bump();
   }
 
   function resetCanvas() {
@@ -503,9 +734,45 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     renderTemplate(templateKey, sizeKey);
   }
 
-  function handleClose() {
-    if (dirtyRef.current && !window.confirm("Close the builder? Your design hasn't been exported and will be lost.")) return;
+  async function handleClose() {
+    if (unsavedRef.current || savingRef.current) await saveNow();
+    if (unsavedRef.current && !window.confirm("Your latest changes couldn't be saved. Close anyway?")) return;
     onClose();
+  }
+
+  // Polish with AI: hand the finished design to the AI to adjust
+  async function handlePolish() {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    setPreparingPolish(true);
+    try {
+      const image = exportDataUrl(canvas, 1536);
+      const size = PLATFORM_SIZES[canvas.__sizeKey];
+      const ratio = size.exportW / size.exportH;
+      setPolish({ image, aspect: ratio > 1.2 ? "landscape" : ratio < 0.83 ? "portrait" : "square" });
+      saveNow();
+    } catch (err) {
+      window.alert("Couldn't prepare this design for AI. If you used a photo from another website, try uploading it instead.");
+    } finally {
+      setPreparingPolish(false);
+    }
+  }
+
+  // The design as a PNG at its real size (or capped to maxSide), without the "LOGO" hint
+  function exportDataUrl(canvas, maxSide) {
+    canvas.discardActiveObject();
+    const placeholders = canvas.getObjects().filter((o) => o.id === "logo" && isTextObj(o) && o.text === "LOGO" && o.visible);
+    placeholders.forEach((o) => o.set({ visible: false }));
+    canvas.renderAll();
+    const size = PLATFORM_SIZES[canvas.__sizeKey];
+    let mult = size.exportW / size.displayW;
+    if (maxSide) mult = Math.min(mult, maxSide / Math.max(size.displayW, size.displayH));
+    try {
+      return canvas.toDataURL({ format: "png", multiplier: mult });
+    } finally {
+      placeholders.forEach((o) => o.set({ visible: true }));
+      canvas.renderAll();
+    }
   }
 
   async function handleExport() {
@@ -513,16 +780,9 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
     if (!canvas) return;
     setExporting(true);
     try {
-      canvas.discardActiveObject();
-      // The "LOGO" placeholder (shown when no logo is uploaded) is a hint, not part of the design
-      const placeholders = canvas.getObjects().filter((o) => o.id === "logo" && isTextObj(o) && o.text === "LOGO" && o.visible);
-      placeholders.forEach((o) => o.set({ visible: false }));
-      canvas.renderAll();
-      const size = PLATFORM_SIZES[sizeKey];
-      const dataUrl = canvas.toDataURL({ format: "png", multiplier: size.exportW / size.displayW });
-      placeholders.forEach((o) => o.set({ visible: true }));
-      canvas.renderAll();
+      const dataUrl = exportDataUrl(canvas);
       const blob = await (await fetch(dataUrl)).blob();
+      await saveNow();
       onExport(new File([blob], `graphic-${Date.now()}.png`, { type: "image/png" }));
       dirtyRef.current = false;
       onClose();
@@ -550,7 +810,17 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         <button onClick={handleClose} className="p-2 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-100" title="Close">
           <X className="h-4 w-4" />
         </button>
-        <h2 className="hidden md:block text-[14px] font-semibold text-gray-900 font-display mr-2">Graphic Builder</h2>
+        <div className="hidden md:flex flex-col justify-center min-w-0 mr-1">
+          <input
+            value={designName}
+            onChange={(e) => renameDesign(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+            placeholder="Untitled design"
+            title="Rename this design"
+            className="w-[200px] lg:w-[240px] text-[13px] font-semibold text-gray-900 bg-transparent rounded-md px-1.5 py-0.5 -ml-1.5 outline-none hover:bg-gray-100 focus:bg-gray-100 placeholder-gray-400 truncate"
+          />
+          <SaveIndicator status={saveStatus} />
+        </div>
         <Popover
           title="Size"
           width={270}
@@ -563,6 +833,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         >
           {(close) => (
             <div className="space-y-0.5">
+              <p className="text-[11px] text-gray-500 px-2 pb-1.5">Your design is rearranged to fit the new size.</p>
               {Object.values(PLATFORM_SIZES).map((s) => (
                 <button key={s.key} type="button" onClick={() => { close(); changeSize(s.key); }}
                   className={cn("w-full flex items-center gap-3 px-2 py-2 rounded-lg text-left hover:bg-gray-100", s.key === sizeKey && "bg-gray-100")}>
@@ -575,6 +846,12 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
                   </span>
                 </button>
               ))}
+              {designId && (
+                <label className="flex items-center gap-2 px-2 pt-2 mt-1 border-t border-gray-100 text-[11px] text-gray-600 cursor-pointer">
+                  <input type="checkbox" checked={resizeCopy} onChange={(e) => setResizeCopy(e.target.checked)} className="rounded accent-gray-900" />
+                  Keep this size too (resize makes a copy)
+                </label>
+              )}
             </div>
           )}
         </Popover>
@@ -582,10 +859,15 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         <ToolButton title="Undo (Ctrl+Z)" onClick={undo} disabled={!canUndo}><Undo2 className="h-4 w-4" /></ToolButton>
         <ToolButton title="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={!canRedo}><Redo2 className="h-4 w-4" /></ToolButton>
         <ToolButton title="Start template over" onClick={resetCanvas} className="hidden sm:inline-flex"><RotateCcw className="h-4 w-4" /></ToolButton>
+        <button onClick={handlePolish} disabled={preparingPolish} title="Have AI adjust this design"
+          className="flex items-center gap-1.5 px-2.5 sm:px-3 h-9 rounded-lg text-[12px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 disabled:opacity-60">
+          {preparingPolish ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+          <span className="hidden sm:inline">AI polish</span>
+        </button>
         {onFullGraphicGen && (
           <button onClick={onFullGraphicGen} title="Let AI design a complete graphic"
-            className="hidden sm:flex items-center gap-1.5 px-3 h-9 rounded-lg text-[12px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100">
-            <Sparkles className="h-4 w-4" /> AI design
+            className="hidden lg:flex items-center gap-1.5 px-3 h-9 rounded-lg text-[12px] font-semibold text-gray-700 border border-gray-200 hover:border-gray-400">
+            <Sparkles className="h-4 w-4" /> New AI design
           </button>
         )}
         <button onClick={handleExport} disabled={exporting}
@@ -603,7 +885,7 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
             const active = panelOpen && tool === key;
             return (
               <button key={key} type="button" onClick={() => chooseTool(key)}
-                className={cn("flex-1 lg:flex-none flex flex-col items-center gap-1 py-2 lg:py-3 min-w-[58px] text-[10px] font-medium transition-colors",
+                className={cn("flex-1 lg:flex-none flex flex-col items-center gap-1 py-2 lg:py-3 min-w-[50px] text-[10px] font-medium transition-colors",
                   active ? "text-gray-900" : "text-gray-500 hover:text-gray-900")}>
                 <span className={cn("h-8 w-8 rounded-lg flex items-center justify-center", active && "bg-gray-100")}>
                   <Icon className="h-[18px] w-[18px]" />
@@ -618,6 +900,9 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
         {panelOpen && (
           <aside className="bg-white border-t lg:border-t-0 lg:border-r border-gray-200 lg:w-[300px] max-h-[42vh] lg:max-h-none overflow-y-auto flex-shrink-0">
             <div className="p-4">
+              {tool === "designs" && (
+                <DesignsPanel currentId={designId} refreshKey={designsRefresh} onOpen={openDesign} onNew={newDesign} onDeleted={onDesignDeleted} />
+              )}
               {tool === "templates" && <TemplatesPanel brand={brand} sizeKey={sizeKey} current={templateKey} onPick={changeTemplate} fontReady={fontReady} />}
               {tool === "text" && <TextPanel brand={brand} onAddText={addText} />}
               {tool === "photos" && <PhotosPanel onUsePhoto={applyPhoto} onAiBackground={aiBackground} aiGenerating={aiBgGenerating} aiError={aiBgError} />}
@@ -650,6 +935,31 @@ export default function GraphicBuilderModal({ open, onClose, onExport, onFullGra
           </div>
         </div>
       </div>
+
+      <FullGraphicModal
+        open={!!polish}
+        initialImage={polish?.image}
+        aspect={polish?.aspect}
+        useLabel="Use this graphic"
+        onClose={() => setPolish(null)}
+        onUse={(file) => { onExport(file); onClose(); }}
+      />
     </div>
+  );
+}
+
+function SaveIndicator({ status }) {
+  const map = {
+    idle: { text: "Saves automatically", cls: "text-gray-400" },
+    unsaved: { text: "Saving soon…", cls: "text-gray-400" },
+    saving: { text: "Saving…", cls: "text-gray-400", Icon: Loader2, spin: true },
+    saved: { text: "Saved to My designs", cls: "text-emerald-600", Icon: Check },
+    error: { text: "Couldn't save — retrying on your next change", cls: "text-red-500", Icon: CloudOff },
+  }[status] ?? { text: "", cls: "" };
+  return (
+    <span className={cn("flex items-center gap-1 text-[10px] leading-none px-0.5", map.cls)}>
+      {map.Icon && <map.Icon className={cn("h-3 w-3", map.spin && "animate-spin")} />}
+      {map.text}
+    </span>
   );
 }

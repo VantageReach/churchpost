@@ -37,6 +37,7 @@ model Organization {
   pcEvents            PlanningCenterEvent[]
   accountMetrics      AccountMetrics[]
   analyticsSync       AnalyticsSync[]
+  designs             Design[]
 }
 
 enum OrgPlan {
@@ -360,4 +361,22 @@ model OrgSettings {
   nationalCalendarLiturgical Boolean      @default(true)
   nationalCalendarFun        Boolean      @default(true)
   proactiveSuggestions       Boolean      @default(true)
+}
+
+// ── Graphic builder designs (autosaved, shared by the whole church team) ─────
+
+model Design {
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdByClerkId String?
+  name             String
+  sizeKey          String
+  templateKey      String?
+  data             Json
+  thumbnail        String?      // small JPEG data URL for the "My designs" list
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([organizationId, updatedAt])
 }

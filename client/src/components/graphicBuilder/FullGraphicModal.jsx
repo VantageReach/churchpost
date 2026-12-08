@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Sparkles, Loader2, X, Download, PenSquare, RefreshCw, Wand2, ChevronLeft, ChevronRight } from "lucide-react";
 import { useAuth } from "@clerk/clerk-react";
 import api from "../../lib/api.js";
@@ -27,7 +27,9 @@ const STYLES = [
   { key: "bold", label: "Bold type" },
 ];
 
-export default function FullGraphicModal({ open, onClose, onUse }) {
+// initialImage: a Graphic Builder design (PNG data URL) to polish instead of generating from a prompt.
+// aspect: square | portrait | landscape — the shape that design should keep.
+export default function FullGraphicModal({ open, onClose, onUse, initialImage, aspect = "square", useLabel }) {
   const { getToken } = useAuth();
   const [prompt, setPrompt] = useState("");
   const [style, setStyle] = useState("modern");
@@ -39,7 +41,17 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
   const [current, setCurrent] = useState(0);
   const [instruction, setInstruction] = useState("");
   const [refining, setRefining] = useState(false);
+  const fromBuilder = !!initialImage;
   const version = versions[current];
+
+  useEffect(() => {
+    if (open && initialImage) {
+      setVersions([{ url: initialImage, baseUrl: initialImage }]);
+      setCurrent(0);
+      setInstruction("");
+      setError(null);
+    }
+  }, [open, initialImage]);
   const resultUrl = version?.url ?? null;
 
   async function generate() {
@@ -66,7 +78,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
     setError(null);
     try {
       const token = await getToken();
-      const { data } = await api.post("/ai/refine-graphic", { image: version.baseUrl, instruction }, {
+      const { data } = await api.post("/ai/refine-graphic", { image: version.baseUrl, instruction, fromBuilder, aspect }, {
         headers: { Authorization: `Bearer ${token}` },
       });
       // Refining an earlier version drops the ones after it, like undo then a new edit
@@ -101,6 +113,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
   }
 
   function tryAgain() {
+    if (fromBuilder) { setVersions((v) => v.slice(0, 1)); setCurrent(0); setInstruction(""); setError(null); return; }
     setVersions([]);
     setCurrent(0);
     setInstruction("");
@@ -125,8 +138,8 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
               <Wand2 className="h-4 w-4 text-violet-600" />
             </div>
             <div>
-              <h3 className="text-[15px] font-semibold text-gray-900 leading-none">Generate Full Graphic</h3>
-              <p className="text-[11px] text-gray-400 mt-0.5">AI designs the complete image — text, layout, and all</p>
+              <h3 className="text-[15px] font-semibold text-gray-900 leading-none">{fromBuilder ? "Polish with AI" : "Generate Full Graphic"}</h3>
+              <p className="text-[11px] text-gray-400 mt-0.5">{fromBuilder ? "Tell AI what to change — your design is the starting point" : "AI designs the complete image — text, layout, and all"}</p>
             </div>
           </div>
           <button
@@ -252,7 +265,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
 
               {/* Refine: tweak this graphic instead of starting over */}
               <div className="mt-4">
-                <label className="text-[12px] font-medium text-gray-700">Refine this graphic</label>
+                <label className="text-[12px] font-medium text-gray-700">{fromBuilder && versions.length === 1 ? "What should AI change?" : "Refine this graphic"}</label>
                 <div className="mt-1.5 flex gap-2">
                   <input
                     type="text"
@@ -298,7 +311,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
                   style={{ background: "var(--brand-primary)" }}
                 >
                   <PenSquare className="h-4 w-4" />
-                  Create post with this graphic
+                  {useLabel ?? "Create post with this graphic"}
                 </button>
                 <div className="flex gap-2">
                   <button
@@ -307,7 +320,7 @@ export default function FullGraphicModal({ open, onClose, onUse }) {
                     className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-[12px] font-medium text-gray-600 border border-gray-200 hover:bg-gray-50 transition-colors"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    Start over
+                    {fromBuilder ? "Back to my design" : "Start over"}
                   </button>
                   <button
                     onClick={handleDownload}

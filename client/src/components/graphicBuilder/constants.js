@@ -51,51 +51,6 @@ export const PLATFORM_SIZES = {
   },
 };
 
-export const TEMPLATE_META = [
-  {
-    key: "scripture",
-    label: "Scripture Quote",
-    emoji: "✝️",
-    desc: "Centered quote + reference",
-    accentBg: "from-indigo-600 to-purple-700",
-  },
-  {
-    key: "event",
-    label: "Event Announcement",
-    emoji: "📅",
-    desc: "Title, date, location",
-    accentBg: "from-emerald-600 to-teal-700",
-  },
-  {
-    key: "sermon",
-    label: "Sermon Series",
-    emoji: "🎙️",
-    desc: "Series name + sermon title",
-    accentBg: "from-gray-800 to-gray-900",
-  },
-  {
-    key: "announcement",
-    label: "General Announcement",
-    emoji: "📣",
-    desc: "Large text + subheading",
-    accentBg: "from-amber-500 to-orange-600",
-  },
-  {
-    key: "thisSunday",
-    label: "This Sunday",
-    emoji: "☀️",
-    desc: "Service info + series name",
-    accentBg: "from-sky-500 to-blue-600",
-  },
-  {
-    key: "blank",
-    label: "Blank Canvas",
-    emoji: "🎨",
-    desc: "Start from scratch",
-    accentBg: "from-gray-200 to-gray-300",
-  },
-];
-
 export const FONT_OPTIONS = [
   "Sora",
   "DM Sans",

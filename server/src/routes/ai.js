@@ -384,7 +384,7 @@ class ImageError extends Error {
 
 // Try the newest model first and fall back down the chain. With an input image this
 // edits it (/images/edits); without one it makes a new image (/images/generations).
-async function openaiImage(prompt, inputImage) {
+async function openaiImage(prompt, inputImage, size = "1024x1024") {
   const auth = { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` };
 
   for (const model of IMAGE_MODELS) {
@@ -397,7 +397,7 @@ async function openaiImage(prompt, inputImage) {
           const form = new FormData();
           form.append("model", model);
           form.append("prompt", prompt);
-          form.append("size", "1024x1024");
+          form.append("size", size);
           form.append("quality", "medium");
           for (const [k, v] of Object.entries(extra)) form.append(k, v);
           form.append("image", new Blob([inputImage.buffer], { type: inputImage.mime }), `graphic.${inputImage.ext}`);
@@ -405,7 +405,7 @@ async function openaiImage(prompt, inputImage) {
         } else {
           ({ data } = await axios.post(
             "https://api.openai.com/v1/images/generations",
-            { model, prompt, n: 1, size: "1024x1024", quality: "medium" },
+            { model, prompt, n: 1, size, quality: "medium" },
             { headers: { ...auth, "Content-Type": "application/json" }, timeout: 90000 }
           ));
         }
@@ -483,9 +483,12 @@ router.post("/generate-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (r
 
 // POST /api/ai/refine-graphic — adjust a graphic made above instead of starting over.
 // Body: image (the baseUrl data URL it returned), instruction (what to change).
+// fromBuilder: the image is a Graphic Builder design that already has the church's logo on it.
+// aspect: square | portrait | landscape — the shape to keep.
+const EDIT_SIZES = { square: "1024x1024", portrait: "1024x1536", landscape: "1536x1024" };
 router.post("/refine-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res) => {
   try {
-    const { image, instruction } = req.body;
+    const { image, instruction, fromBuilder, aspect } = req.body;
     if (!instruction?.trim()) return res.status(400).json({ error: "Say what you'd like changed." });
     const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image || "");
     if (!match) return res.status(400).json({ error: "image must be a PNG, JPEG or WebP data URL" });
@@ -501,9 +504,10 @@ router.post("/refine-graphic", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req
     };
 
     const { settings, hasLogo } = await graphicContext(req);
-    const refinePrompt = buildRefinePrompt({ orgName: req.org.name, settings, instruction, withLogo: hasLogo });
-    const base = await openaiImage(refinePrompt, inputImage);
-    await finishGraphic(res, base, settings, hasLogo);
+    const logo = fromBuilder ? "keep" : hasLogo ? "place" : "none";
+    const refinePrompt = buildRefinePrompt({ orgName: req.org.name, settings, instruction, logo });
+    const base = await openaiImage(refinePrompt, inputImage, EDIT_SIZES[aspect] ?? EDIT_SIZES.square);
+    await finishGraphic(res, base, settings, logo === "place");
   } catch (err) {
     sendImageError(res, err, "refine");
   }

@@ -102,7 +102,7 @@ function PostMetricRow({ post }) {
       {/* Thumbnail */}
       <div className="flex-shrink-0 h-10 w-10 rounded-xl bg-gray-100 overflow-hidden flex items-center justify-center border border-gray-200">
         {post.thumbnail ? (
-          <img src={post.thumbnail} alt="" className="h-full w-full object-cover" />
+          <img src={post.thumbnail} alt="" referrerPolicy="no-referrer" loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <BarChart2 className="h-4 w-4 text-gray-300" />
         )}
@@ -123,8 +123,14 @@ function PostMetricRow({ post }) {
               {p}
             </span>
           ))}
+          {post.fromChurchPost && (
+            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700">ChurchPost</span>
+          )}
           {publishedDate && (
             <span className="text-[10px] text-gray-400">{publishedDate}</span>
+          )}
+          {post.permalink && (
+            <a href={post.permalink} target="_blank" rel="noopener noreferrer" className="text-[10px] text-gray-400 hover:text-indigo-600">Open ↗</a>
           )}
         </div>
       </div>
@@ -265,9 +271,11 @@ function AccountCards({ overview, loading }) {
 export default function Analytics() {
   const [days, setDays] = useState(30);
   const [platform, setPlatform] = useState("all");
+  // "all": everything published on the accounts; "churchpost": only posts made in ChurchPost
+  const [scope, setScope] = useState("all");
 
-  const { data: overview, isLoading: overviewLoading } = useAnalyticsOverview(days);
-  const { data: postsData, isLoading: postsLoading } = useAnalyticsPosts({ days, platform });
+  const { data: overview, isLoading: overviewLoading } = useAnalyticsOverview(days, { scope, platform });
+  const { data: postsData, isLoading: postsLoading } = useAnalyticsPosts({ days, platform, scope });
   const { data: accountData, isLoading: accountLoading } = useAccountMetrics(days, platform);
   const syncMutation = useTriggerAnalyticsSync();
 
@@ -367,6 +375,22 @@ export default function Analytics() {
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-gray-400 font-medium">Posts:</span>
+            {[["all", "Everything published"], ["churchpost", "ChurchPost only"]].map(([v, label]) => (
+              <button
+                key={v}
+                onClick={() => setScope(v)}
+                className={cn(
+                  "px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all",
+                  scope === v ? "text-white shadow-sm" : "text-gray-500 bg-white border border-gray-200 hover:border-gray-300"
+                )}
+                style={scope === v ? { background: "var(--brand-primary)" } : {}}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -380,9 +404,11 @@ export default function Analytics() {
 
           {/* Overview stat tiles */}
           <div>
-            <h3 className="text-[13px] font-semibold text-gray-700 mb-1">Your ChurchPost posts</h3>
+            <h3 className="text-[13px] font-semibold text-gray-700 mb-1">{scope === "all" ? "Everything published" : "Your ChurchPost posts"}</h3>
             <p className="text-[11px] text-gray-400 mb-3">
-              {overviewLoading ? "\u00a0" : `${overview?.totalPosts ?? 0} post${overview?.totalPosts === 1 ? "" : "s"} published in the last ${days} days${overview?.totalPosts ? ` · ${overview.postsWithStats} with stats so far` : ""}. Each post counts once, at its latest numbers.`}
+              {overviewLoading ? "\u00a0" : scope === "all"
+                ? `${overview?.totalPosts ?? 0} post${overview?.totalPosts === 1 ? "" : "s"} published in the last ${days} days${overview?.outsidePosts ? `, ${overview.outsidePosts} of them made outside ChurchPost` : ""}${days > 90 ? " (posts made outside ChurchPost go back 90 days)" : ""}. Each post counts once, at its latest numbers.`
+                : `${overview?.totalPosts ?? 0} post${overview?.totalPosts === 1 ? "" : "s"} published in the last ${days} days${overview?.totalPosts ? ` · ${overview.postsWithStats} with stats so far` : ""}. Each post counts once, at its latest numbers.`}
             </p>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <StatTile label="Views" value={overview?.totalImpressions} icon={Eye} color="#6366f1" loading={overviewLoading} />

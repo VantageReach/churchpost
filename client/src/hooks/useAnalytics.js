@@ -3,18 +3,18 @@ import api from "../lib/api.js";
 
 const KEY = ["analytics"];
 
-export function useAnalyticsOverview(days = 30) {
+export function useAnalyticsOverview(days = 30, { scope = "all", platform = "all" } = {}) {
   const qc = useQueryClient();
   return useQuery({
-    queryKey: [...KEY, "overview", days],
+    queryKey: [...KEY, "overview", days, scope, platform],
     queryFn: async () => {
-      const data = (await api.get(`/analytics/overview?days=${days}`)).data;
-      // When a sync finishes, refresh the post list and charts too
+      const data = (await api.get(`/analytics/overview?days=${days}&scope=${scope}&platform=${platform}`)).data;
+      // When a sync finishes, refresh the post list and charts too (and the Posts page's imported list)
       const syncing = Object.values(data.syncStatuses ?? {}).some((s) => s.status === "syncing");
-      const prev = qc.getQueryData([...KEY, "overview", days]);
+      const prev = qc.getQueryData([...KEY, "overview", days, scope, platform]);
       const wasSyncing = Object.values(prev?.syncStatuses ?? {}).some((s) => s.status === "syncing");
       if (wasSyncing && !syncing) {
-        qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "analytics" && q.queryKey[1] !== "overview" });
+        qc.invalidateQueries({ predicate: (q) => (q.queryKey[0] === "analytics" && q.queryKey[1] !== "overview") || q.queryKey[0] === "social-posts" });
       }
       return data;
     },
@@ -26,12 +26,12 @@ export function useAnalyticsOverview(days = 30) {
 }
 
 export function useAnalyticsPosts(filters = {}) {
-  const { days = 30, platform = "all", limit = 50, offset = 0 } = filters;
+  const { days = 30, platform = "all", scope = "all", limit = 50, offset = 0 } = filters;
   return useQuery({
     queryKey: [...KEY, "posts", filters],
     queryFn: () =>
       api
-        .get(`/analytics/posts?days=${days}&platform=${platform}&limit=${limit}&offset=${offset}`)
+        .get(`/analytics/posts?days=${days}&platform=${platform}&scope=${scope}&limit=${limit}&offset=${offset}`)
         .then((r) => r.data),
     staleTime: 1000 * 60 * 5,
   });

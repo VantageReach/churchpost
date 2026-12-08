@@ -12,6 +12,17 @@ function syncStatusView(s) {
   return s;
 }
 
+// "all": everything published on the connected accounts (imported SocialPost rows, which include
+// ChurchPost's own posts). "churchpost": only posts made in ChurchPost.
+const scopeOf = (q) => (q.scope === "churchpost" ? "churchpost" : "all");
+const platformOf = (q) => (["facebook", "instagram", "youtube", "tiktok"].includes(q.platform) ? q.platform : null);
+
+function socialRate(r) {
+  const base = r.reach || r.views;
+  const total = (r.likes || 0) + (r.comments || 0) + (r.shares || 0) + (r.saves || 0);
+  return base ? Math.round((total / base) * 10000) / 100 : null;
+}
+
 // Latest snapshot per platform from a list ordered newest first
 function latestByPlatform(rows) {
   const out = {};
@@ -31,18 +42,30 @@ router.get("/overview", async (req, res, next) => {
     // Opening Analytics refreshes stale numbers by itself; the page then shows "Syncing…" and updates
     await syncIfStale(req.org);
 
-    const [posts, accountRows, syncRows, connectedRows] = await Promise.all([
-      prisma.post.findMany({
-        where: { organizationId, status: { in: ["PUBLISHED", "PARTIAL"] }, publishedAt: { gte: since } },
-        select: { id: true, postMetrics: { orderBy: { snapshotDate: "desc" } } },
-      }),
+    const scope = scopeOf(req.query);
+    const platform = platformOf(req.query);
+    const [posts, social, accountRows, syncRows, connectedRows] = await Promise.all([
+      scope === "churchpost"
+        ? prisma.post.findMany({
+            where: { organizationId, status: { in: ["PUBLISHED", "PARTIAL"] }, publishedAt: { gte: since }, ...(platform ? { platforms: { has: platform } } : {}) },
+            select: { id: true, postMetrics: { orderBy: { snapshotDate: "desc" } } },
+          })
+        : [],
+      scope === "all"
+        ? prisma.socialPost.findMany({
+            where: { organizationId, publishedAt: { gte: since, lte: new Date() }, ...(platform ? { platform } : {}) },
+          })
+        : [],
       prisma.accountMetrics.findMany({ where: { organizationId }, orderBy: { snapshotDate: "desc" } }),
       prisma.analyticsSync.findMany({ where: { organizationId } }),
       prisma.platformAccount.findMany({ where: { organizationId }, select: { platform: true } }),
     ]);
     const connectedPlatforms = [...new Set(connectedRows.map((a) => a.platform))];
 
-    const latest = posts.flatMap((p) => Object.values(latestByPlatform(p.postMetrics)));
+    // One reading per post and platform, in the same shape for both scopes
+    const latest = scope === "all"
+      ? social.map((r) => ({ impressions: r.views, reach: r.reach, likes: r.likes, comments: r.comments, shares: r.shares, saves: r.saves, engagementRate: socialRate(r) }))
+      : posts.flatMap((p) => Object.values(latestByPlatform(p.postMetrics)).filter((m) => !platform || m.platform === platform));
     const sum = (key) => latest.reduce((s, m) => s + (m[key] || 0), 0);
     const rates = latest.map((m) => m.engagementRate).filter((r) => r != null);
 
@@ -61,8 +84,12 @@ router.get("/overview", async (req, res, next) => {
 
     res.json({
       days,
-      totalPosts: posts.length,
-      postsWithStats: posts.filter((p) => p.postMetrics.length).length,
+      scope,
+      totalPosts: scope === "all" ? social.length : posts.length,
+      postsWithStats: scope === "all"
+        ? social.filter((r) => [r.views, r.reach, r.likes, r.comments].some((v) => v != null)).length
+        : posts.filter((p) => p.postMetrics.length).length,
+      outsidePosts: scope === "all" ? social.filter((r) => !r.churchpostPostId).length : null,
       totalImpressions: sum("impressions"), // "views" — Meta replaced impressions with views
       totalReach: sum("reach"),
       totalLikes: sum("likes"),
@@ -91,6 +118,28 @@ router.get("/posts", async (req, res) => {
   const { days = "30", platform, limit = "50", offset = "0" } = req.query;
   const since = new Date();
   since.setDate(since.getDate() - parseInt(days, 10));
+
+  if (scopeOf(req.query) === "all") {
+    const rows = await prisma.socialPost.findMany({
+      where: { organizationId, publishedAt: { gte: since, lte: new Date() }, ...(platformOf(req.query) ? { platform: platformOf(req.query) } : {}) },
+      orderBy: { publishedAt: "desc" },
+      take: Math.min(200, parseInt(limit, 10) || 50),
+      skip: parseInt(offset, 10) || 0,
+    });
+    const result = rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      captions: { [r.platform]: r.text ?? "" },
+      platforms: [r.platform],
+      publishedAt: r.publishedAt,
+      thumbnail: r.thumbnailUrl,
+      permalink: r.permalink,
+      kind: r.kind,
+      fromChurchPost: !!r.churchpostPostId,
+      metrics: { [r.platform]: { impressions: r.views, reach: r.reach, likes: r.likes, comments: r.comments, shares: r.shares, saves: r.saves, engagementRate: socialRate(r) } },
+    }));
+    return res.json({ posts: result, total: result.length });
+  }
 
   const posts = await prisma.post.findMany({
     where: {

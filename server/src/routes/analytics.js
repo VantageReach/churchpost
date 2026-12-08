@@ -1,12 +1,10 @@
 import { Router } from "express";
 import prisma from "../lib/prisma.js";
-import { enqueueOrgAnalyticsSync } from "../workers/analyticsWorker.js";
+import { enqueueOrgAnalyticsSync, syncIfStale, STALLED_MS } from "../workers/analyticsWorker.js";
 
 const router = Router();
 
-// A sync stuck on "syncing" this long died with the server (e.g. a deploy) — say so instead of spinning
-const STALLED_MS = 20 * 60 * 1000;
-const AUTO_SYNC_AFTER_MS = 3 * 60 * 60 * 1000; // numbers older than 3 hours refresh when the page opens
+// A sync stuck on "syncing" longer than STALLED_MS died with the server (e.g. a deploy) — say so instead of spinning
 function syncStatusView(s) {
   if (s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() > STALLED_MS) {
     return { ...s, status: "error", errorMessage: "The last sync didn't finish. Click Sync now to try again." };
@@ -31,13 +29,7 @@ router.get("/overview", async (req, res, next) => {
     const since = new Date(Date.now() - days * 86400000);
 
     // Opening Analytics refreshes stale numbers by itself; the page then shows "Syncing…" and updates
-    const lastRows = await prisma.analyticsSync.findMany({ where: { organizationId }, select: { lastSyncedAt: true, updatedAt: true, status: true } });
-    const busy = lastRows.some((s) => s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() < STALLED_MS);
-    const last = Math.max(0, ...lastRows.map((s) => new Date(s.lastSyncedAt ?? s.updatedAt ?? 0).getTime()));
-    if (!busy && !req.org.isDemo && Date.now() - last > AUTO_SYNC_AFTER_MS) {
-      const hasAccounts = await prisma.platformAccount.count({ where: { organizationId } });
-      if (hasAccounts) await enqueueOrgAnalyticsSync(organizationId).catch((e) => console.error("[analytics] auto-sync failed:", e.message));
-    }
+    await syncIfStale(req.org);
 
     const [posts, accountRows, syncRows, connectedRows] = await Promise.all([
       prisma.post.findMany({

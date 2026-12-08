@@ -38,6 +38,7 @@ model Organization {
   accountMetrics      AccountMetrics[]
   analyticsSync       AnalyticsSync[]
   designs             Design[]
+  socialPosts         SocialPost[]
 }
 
 enum OrgPlan {
@@ -324,6 +325,38 @@ model AccountMetrics {
 
   @@unique([organizationId, platform, snapshotDate])
   @@index([organizationId, platform])
+}
+
+// Everything published on a connected account, wherever it was made (ChurchPost, the Facebook or
+// Instagram app, YouTube Studio, a livestream). Refreshed with Analytics; latest numbers only.
+model SocialPost {
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  platform         String
+  externalId       String
+  kind             String       // post | photo | video | reel | carousel | live | upcoming
+  title            String?      // YouTube title
+  text             String?      // caption, message or description
+  thumbnailUrl     String?
+  permalink        String?
+  publishedAt      DateTime
+  liveStatus       String?      // live | upcoming | ended (YouTube streams)
+  privacy          String?      // YouTube: public | unlisted | private
+  churchpostPostId String?      // set when ChurchPost published it
+
+  views            Int?
+  reach            Int?
+  likes            Int?
+  comments         Int?
+  shares           Int?
+  saves            Int?
+
+  fetchedAt        DateTime     @default(now())
+  createdAt        DateTime     @default(now())
+
+  @@unique([organizationId, platform, externalId])
+  @@index([organizationId, publishedAt])
 }
 
 model AnalyticsSync {

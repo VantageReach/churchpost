@@ -54,6 +54,7 @@ function buildFallbackUrl(platform, externalId) {
 }
 import PlatformBadge from "../components/shared/PlatformBadge.jsx";
 import { usePosts, useDeletePost, usePublishPost } from "../hooks/usePosts.js";
+import SocialPostsList from "../components/posts/SocialPostsList.jsx";
 import { cn } from "../lib/utils.js";
 
 const STATUS_META = {
@@ -283,7 +284,13 @@ function FilterChip({ label, active, onClick }) {
 
 export default function Posts() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const view = searchParams.get("view") === "published" ? "published" : "churchpost";
+  function setView(v) {
+    const next = new URLSearchParams(searchParams);
+    if (v === "published") next.set("view", "published"); else next.delete("view");
+    setSearchParams(next, { replace: true });
+  }
   const initialStatus = searchParams.get("status") ?? "All";
   const [statusFilter, setStatusFilter] = useState(STATUS_FILTERS.includes(initialStatus) ? initialStatus : "All");
   const [platformFilter, setPlatformFilter] = useState("All");
@@ -330,8 +337,22 @@ export default function Posts() {
               Posts
             </h1>
             <p className="text-[12px] text-gray-400 mt-0.5">
-              {total} post{total !== 1 ? "s" : ""}
+              {view === "published" ? "Everything on your accounts" : `${total} post${total !== 1 ? "s" : ""}`}
             </p>
+          </div>
+          <div className="ml-2 lg:ml-4 flex items-center rounded-xl bg-white border border-gray-200 p-0.5 shadow-sm">
+            {[["churchpost", "ChurchPost", "ChurchPost posts"], ["published", "Everything", "Everything published"]].map(([v, short, long]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setView(v)}
+                className={cn("px-2.5 lg:px-3 py-1.5 rounded-[10px] text-[12px] font-medium transition-colors",
+                  view === v ? "bg-gray-900 text-white" : "text-gray-500 hover:text-gray-800")}
+              >
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{long}</span>
+              </button>
+            ))}
           </div>
         </div>
         <Link
@@ -344,6 +365,7 @@ export default function Posts() {
         </Link>
       </div>
 
+      {view === "published" ? <SocialPostsList /> : (<>
       {/* Filters — horizontally scrollable on mobile */}
       <div className="px-4 lg:px-8 py-3 border-b border-gray-100 bg-white overflow-x-auto">
         <div className="flex items-center gap-4 min-w-max lg:min-w-0 lg:flex-wrap">
@@ -404,6 +426,7 @@ export default function Posts() {
           </div>
         )}
       </div>
+      </>)}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import axios from "axios";
 import prisma from "../lib/prisma.js";
 import { decrypt, encrypt } from "../lib/encryption.js";
+import { importSocialPosts } from "./socialImport.js";
 
 // Stats for Facebook, Instagram and YouTube.
 //
@@ -424,6 +425,13 @@ export async function syncOrgAnalytics(organizationId) {
     await setStatus(organizationId, platform, "syncing");
     try {
       const { problems, saved, posts: n } = await syncPlatform(account, posts);
+      // Also pull in everything else published on this account (posts made outside ChurchPost, livestreams)
+      try {
+        await importSocialPosts(account);
+      } catch (err) {
+        if (err instanceof ReconnectNeeded) throw err;
+        problems.other.push(`Couldn't load recent ${PLATFORM_LABEL[platform]} posts: ${metaError(err).message}`);
+      }
       let status = "success", message = null;
       if (problems.permission) {
         status = "partial";
@@ -451,3 +459,6 @@ export async function syncOrgAnalytics(organizationId) {
   }
   return summary;
 }
+
+// Shared with the post importer
+export { graph, classifyMeta, metaError, youtubeToken };

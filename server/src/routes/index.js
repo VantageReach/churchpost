@@ -17,6 +17,7 @@ import tiktokRouter, { publicTikTokRouter } from "./integrations/tiktok.js";
 import googleCalendarRouter, { publicGoogleCalendarRouter } from "./integrations/googleCalendar.js";
 import connectSsoRouter from "./connectSso.js";
 import designsRouter from "./designs.js";
+import socialPostsRouter from "./socialPosts.js";
 
 const router = Router();
 
@@ -42,6 +43,7 @@ router.use("/posts", postsRouter);
 router.use("/media", mediaRouter);
 router.use("/ai", aiRouter);
 router.use("/designs", designsRouter);
+router.use("/social-posts", socialPostsRouter);
 router.use("/settings", settingsRouter);
 router.use("/bulk-upload", bulkUploadRouter);
 router.use("/team", teamRouter);

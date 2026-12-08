@@ -35,6 +35,27 @@ export async function enqueueOrgAnalyticsSync(organizationId) {
   }
 }
 
+// A sync stuck on "syncing" this long died with the server (e.g. a deploy)
+export const STALLED_MS = 20 * 60 * 1000;
+const AUTO_SYNC_AFTER_MS = 3 * 60 * 60 * 1000;
+
+// Opening Analytics or Posts refreshes numbers older than 3 hours, so nobody has to click Sync now
+export async function syncIfStale(org) {
+  if (org.isDemo) return false;
+  try {
+    const rows = await prisma.analyticsSync.findMany({ where: { organizationId: org.id }, select: { lastSyncedAt: true, updatedAt: true, status: true } });
+    const busy = rows.some((s) => s.status === "syncing" && Date.now() - new Date(s.updatedAt).getTime() < STALLED_MS);
+    const last = Math.max(0, ...rows.map((s) => new Date(s.lastSyncedAt ?? s.updatedAt ?? 0).getTime()));
+    if (busy || Date.now() - last <= AUTO_SYNC_AFTER_MS) return busy;
+    if (!(await prisma.platformAccount.count({ where: { organizationId: org.id } }))) return false;
+    await enqueueOrgAnalyticsSync(org.id);
+    return true;
+  } catch (e) {
+    console.error("[analytics] auto-sync failed:", e.message);
+    return false;
+  }
+}
+
 // A post's numbers keep growing after it goes out: check at 1 hour, 1 day and 7 days
 const POST_CHECKS = [["1h", 60 * 60 * 1000], ["1d", 24 * 60 * 60 * 1000], ["7d", 7 * 24 * 60 * 60 * 1000]];
 export async function enqueuePostMetricsSync(postId) {

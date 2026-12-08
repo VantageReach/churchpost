@@ -3,7 +3,7 @@ import { fabric } from "fabric";
 const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:3001/api" : "/api");
 
 // Route R2 URLs through our server proxy so Fabric.js canvas doesn't taint on missing CORS headers
-function proxyLogoUrl(url) {
+export function proxyLogoUrl(url) {
   if (!url) return url;
   if (/\.r2\.dev|\.r2\.cloudflarestorage\.com/.test(url)) {
     return `${API_BASE}/proxy-image?url=${encodeURIComponent(url)}`;

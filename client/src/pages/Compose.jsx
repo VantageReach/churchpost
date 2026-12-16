@@ -398,6 +398,7 @@ export default function Compose() {
               onAdd={handleMediaDrop}
               onRemove={handleRemoveMedia}
               isUploading={isUploading}
+              uploadProgress={uploadMedia.progress}
               onOpenGraphicBuilder={() => openGraphicBuilder()}
               onOpenAiGenerate={() => setAiGraphicOpen(true)}
               onCropAsset={(asset) => openCropModal(asset)}

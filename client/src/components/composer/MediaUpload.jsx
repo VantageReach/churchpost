@@ -73,7 +73,7 @@ function MediaThumb({ asset, onRemove, onCrop, onProcessVideo, isCropped }) {
   );
 }
 
-export default function MediaUpload({ assets, onAdd, onRemove, isUploading, onOpenGraphicBuilder, onOpenAiGenerate, onCropAsset, onProcessVideo, cropVariants = {} }) {
+export default function MediaUpload({ assets, onAdd, onRemove, isUploading, uploadProgress = null, onOpenGraphicBuilder, onOpenAiGenerate, onCropAsset, onProcessVideo, cropVariants = {} }) {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     accept: {
       "image/jpeg": [],
@@ -115,9 +115,15 @@ export default function MediaUpload({ assets, onAdd, onRemove, isUploading, onOp
               </div>
               <div className="text-center">
                 <p className="text-[11px] font-semibold text-gray-600">
-                  {isDragActive ? "Drop here" : "From device"}
+                  {isUploading ? `Uploading${uploadProgress != null ? ` ${uploadProgress}%` : "…"}` : isDragActive ? "Drop here" : "From device"}
                 </p>
-                <p className="text-[10px] text-gray-400 mt-0.5">{10 - assets.length} remaining</p>
+                {isUploading && uploadProgress != null ? (
+                  <div className="mt-1.5 h-1 w-20 rounded-full bg-gray-200 overflow-hidden">
+                    <div className="h-full bg-indigo-500 transition-all duration-200" style={{ width: `${uploadProgress}%` }} />
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-gray-400 mt-0.5">{10 - assets.length} remaining</p>
+                )}
               </div>
             </div>
           </div>

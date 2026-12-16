@@ -14,7 +14,7 @@ import { startMediaCleanupWorker } from "./workers/mediaCleanupWorker.js";
 
 const PORT = process.env.PORT || 3001;
 
-app.listen(PORT, async () => {
+const server = app.listen(PORT, async () => {
   console.log(`Server running on http://localhost:${PORT}`);
   console.log(`Health check: http://localhost:${PORT}/api/health`);
 
@@ -33,3 +33,6 @@ app.listen(PORT, async () => {
   // Start media cleanup worker (deletes R2 files 30 days after publish)
   startMediaCleanupWorker();
 });
+
+// Large media uploads on slow connections can take a while: allow up to 30 minutes per request
+server.requestTimeout = 30 * 60 * 1000;

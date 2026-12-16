@@ -10,7 +10,7 @@ import sharp from "sharp";
 import ffmpeg from "fluent-ffmpeg";
 import ffmpegStatic from "ffmpeg-static";
 import { requireOrgRole } from "../middleware/auth.js";
-import { uploadToR2 } from "../lib/r2.js";
+import { uploadToR2, presignUpload, storedSize, publicUrlFor } from "../lib/r2.js";
 import prisma from "../lib/prisma.js";
 
 ffmpeg.setFfmpegPath(ffmpegStatic);
@@ -33,6 +33,46 @@ const OUTPUT_DIMS = {
 };
 
 const router = Router();
+
+const DIRECT_TYPES = /^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime))$/;
+const MAX_DIRECT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
+
+// POST /api/media/upload-url — a link to upload one file straight to storage from the browser.
+// Big videos go this way so they don't pass through the server (faster, no size limits on the way).
+// Body: { filename, contentType, size }
+router.post("/upload-url", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res, next) => {
+  try {
+    const { filename = "file", contentType, size } = req.body ?? {};
+    if (!DIRECT_TYPES.test(contentType ?? "")) return res.status(400).json({ error: "That file type isn't supported. Use JPG, PNG, GIF, WebP, MP4 or MOV." });
+    if (!(size > 0) || size > MAX_DIRECT_BYTES) return res.status(400).json({ error: "Files can be up to 2 GB." });
+    const ext = (extname(filename) || "").toLowerCase().replace(/[^.a-z0-9]/g, "").slice(0, 8);
+    const key = `uploads/${req.org.id}/${Date.now()}-${randomBytes(8).toString("hex")}${ext}`;
+    res.json({ key, uploadUrl: await presignUpload(key, contentType) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/media/register — after a direct upload, check the file arrived and record it
+// Body: { key, filename, contentType }
+router.post("/register", requireOrgRole("ORG_ADMIN", "EDITOR"), async (req, res, next) => {
+  try {
+    const { key, filename = "file", contentType = "" } = req.body ?? {};
+    if (typeof key !== "string" || !key.startsWith(`uploads/${req.org.id}/`) || key.includes("..")) {
+      return res.status(400).json({ error: "Invalid upload" });
+    }
+    const size = await storedSize(key);
+    if (size == null) return res.status(400).json({ error: "The upload didn't finish. Please try again." });
+    const type = contentType.startsWith("video/") ? "VIDEO" : "IMAGE";
+    const url = publicUrlFor(key);
+    const asset = await prisma.mediaAsset.create({
+      data: { type, url, originalUrl: url, filename: String(filename).slice(0, 255), size, width: null, height: null },
+    });
+    res.json({ asset: { id: asset.id, url, filename: asset.filename, size, type, width: null, height: null } });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // POST /api/media/upload — uploads to R2, creates MediaAsset record, returns asset data
 router.post(

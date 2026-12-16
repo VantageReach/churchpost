@@ -138,9 +138,8 @@ function SocialPostRow({ post }) {
 
 export default function SocialPostsList() {
   const [platform, setPlatform] = useState("all");
-  const [source, setSource] = useState("all");
   const [limit, setLimit] = useState(PAGE);
-  const { data, isLoading } = useSocialPosts({ platform, source, limit });
+  const { data, isLoading } = useSocialPosts({ platform, limit });
   const refresh = useRefreshSocialPosts();
 
   const posts = data?.posts ?? [];
@@ -154,12 +153,6 @@ export default function SocialPostsList() {
           <span className="text-[11px] text-gray-400 font-medium">Platform:</span>
           {["all", "facebook", "instagram", "youtube"].map((p) => (
             <Chip key={p} label={p === "all" ? "All" : PLATFORM_NAMES[p]} active={platform === p} onClick={() => { setPlatform(p); setLimit(PAGE); }} />
-          ))}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-gray-400 font-medium">Made:</span>
-          {[["all", "Anywhere"], ["outside", "Outside ChurchPost"], ["churchpost", "In ChurchPost"]].map(([v, l]) => (
-            <Chip key={v} label={l} active={source === v} onClick={() => { setSource(v); setLimit(PAGE); }} />
           ))}
         </div>
         <div className="flex items-center gap-2 lg:ml-auto">
@@ -210,7 +203,7 @@ export default function SocialPostsList() {
           <>
             <h2 className="text-[15px] font-semibold text-gray-700 mb-1">Nothing here yet</h2>
             <p className="text-[13px] text-gray-400 max-w-xs">
-              {platform !== "all" || source !== "all" ? "No posts match these filters." : "No posts found in the last 90 days. Click Refresh to check again."}
+              {platform !== "all" ? "No posts match these filters." : "No posts found in the last 90 days. Click Refresh to check again."}
             </p>
           </>
         )}

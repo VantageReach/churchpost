@@ -149,11 +149,12 @@ function PostRow({ post, onDelete, onPublish, onEdit, isPublishing }) {
       {/* Media thumbnail or placeholder */}
       <div className="flex-shrink-0 h-10 w-10 lg:h-12 lg:w-12 rounded-xl bg-gray-100 border border-gray-200 overflow-hidden flex items-center justify-center">
         {post.mediaAssets?.[0] ? (
-          post.mediaAssets[0].type === "IMAGE" ? (
+          post.mediaAssets[0].type === "IMAGE" && !post.mediaAssets[0].cleanedAt ? (
             <img
               src={post.mediaAssets[0].url}
               alt=""
               className="h-full w-full object-cover"
+              onError={(e) => { e.currentTarget.style.display = "none"; }}
             />
           ) : (
             <FileText className="h-5 w-5 text-gray-400" />
